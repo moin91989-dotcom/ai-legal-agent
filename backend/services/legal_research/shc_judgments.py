@@ -1,4 +1,5 @@
-﻿import re
+import re
+import hashlib
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlparse
 
@@ -251,3 +252,184 @@ def save_shc_judgment_records(records, session_factory=None) -> int:
 
     finally:
         session.close()
+
+def fetch_shc_judgment_text(source_url: str) -> str:
+    """Retrieve and extract judgment text from SHC Word-compatible HTML."""
+    if not _is_official_shc_url(source_url):
+        raise SHCSearchError("Untrusted judgment document URL.")
+
+    try:
+        response = httpx.get(
+            source_url,
+            timeout=45,
+            follow_redirects=True,
+            verify=True,
+            headers={"User-Agent": "LegalResearchAgent/1.0"},
+        )
+        response.raise_for_status()
+
+        if not _is_official_shc_url(str(response.url)):
+            raise SHCSearchError("Unexpected judgment redirect.")
+
+        content_type = response.headers.get("content-type", "").lower()
+
+        if "text/html" not in content_type:
+            raise SHCSearchError("Judgment is not HTML content.")
+
+        if len(response.content) > 10 * 1024 * 1024:
+            raise SHCSearchError("Judgment document exceeds size limit.")
+
+        soup = BeautifulSoup(response.content, "html.parser")
+
+        for unwanted in soup(["script", "style", "head"]):
+            unwanted.decompose()
+
+        body = soup.find("body") or soup
+
+        paragraphs = []
+        for paragraph in body.find_all("p"):
+            value = paragraph.get_text(" ", strip=True)
+            value = re.sub(r"\s+", " ", value).strip()
+
+            if value:
+                paragraphs.append(value)
+
+        if paragraphs:
+            judgment_text = "\n\n".join(paragraphs)
+        else:
+            judgment_text = body.get_text(" ", strip=True)
+            judgment_text = re.sub(r"\s+", " ", judgment_text).strip()
+
+        if len(judgment_text) < 100:
+            raise SHCSearchError("Insufficient judgment text extracted.")
+
+        return judgment_text
+
+    except httpx.HTTPError as exc:
+        raise SHCSearchError(
+            f"Sindh High Court judgment retrieval failed: {exc}"
+        ) from exc
+
+def update_shc_judgment_text(
+    source_url: str,
+    judgment_text: str,
+    session_factory=None,
+) -> bool:
+    """Attach extracted text to an existing SHC judgment record."""
+    if not _is_official_shc_url(source_url):
+        raise SHCSearchError("Untrusted judgment source URL.")
+
+    if not isinstance(judgment_text, str) or len(judgment_text.strip()) < 100:
+        raise SHCSearchError("Judgment text is missing or too short.")
+
+    if session_factory is None:
+        from database import SessionLocal
+        session_factory = SessionLocal
+
+    from models.judgment import Judgment
+
+    session = session_factory()
+
+    try:
+        judgment = (
+            session.query(Judgment)
+            .filter(Judgment.source_url == source_url)
+            .first()
+        )
+
+        if judgment is None:
+            return False
+
+        normalized_text = judgment_text.strip()
+        content_hash = hashlib.sha256(
+            normalized_text.encode("utf-8")
+        ).hexdigest()
+
+        duplicate = (
+            session.query(Judgment)
+            .filter(
+                Judgment.content_hash == content_hash,
+                Judgment.id != judgment.id,
+            )
+            .first()
+        )
+
+        if duplicate is not None:
+            return False
+
+        judgment.judgment_text = normalized_text
+        judgment.content_hash = content_hash
+        session.commit()
+        return True
+
+    except Exception:
+        session.rollback()
+        raise
+
+    finally:
+        session.close()
+
+def download_shc_judgments_batch(limit: int = 5) -> dict:
+    """Download missing SHC judgment texts in a limited batch."""
+    if not isinstance(limit, int) or limit < 1 or limit > 25:
+        raise ValueError("Batch limit must be between 1 and 25.")
+
+    from database import SessionLocal
+    from models.judgment import Judgment
+    import time
+
+    session = SessionLocal()
+
+    try:
+        records = (
+            session.query(Judgment)
+            .filter(
+                Judgment.source_name == "Sindh High Court",
+                Judgment.source_url.isnot(None),
+                (Judgment.judgment_text.is_(None))
+                | (Judgment.judgment_text == ""),
+            )
+            .order_by(Judgment.id.asc())
+            .limit(limit)
+            .all()
+        )
+
+        targets = [
+            (record.id, record.source_url)
+            for record in records
+        ]
+
+    finally:
+        session.close()
+
+    result = {
+        "selected": len(targets),
+        "downloaded": 0,
+        "duplicates": 0,
+        "failed": 0,
+        "errors": [],
+    }
+
+    for index, (record_id, source_url) in enumerate(targets):
+        try:
+            text = fetch_shc_judgment_text(source_url)
+
+            if update_shc_judgment_text(source_url, text):
+                result["downloaded"] += 1
+                print(f"SUCCESS: Judgment ID {record_id} ({len(text)} characters)")
+            else:
+                result["duplicates"] += 1
+                print(f"DUPLICATE: Judgment ID {record_id}")
+
+        except Exception as exc:
+            result["failed"] += 1
+            result["errors"].append({
+                "judgment_id": record_id,
+                "error": str(exc),
+            })
+            print(f"FAILED: Judgment ID {record_id}: {exc}")
+
+        if index < len(targets) - 1:
+            time.sleep(1)
+
+    return result
