@@ -433,3 +433,73 @@ def download_shc_judgments_batch(limit: int = 5) -> dict:
             time.sleep(1)
 
     return result
+
+def fetch_shc_judgment_document_text(source_url: str) -> str:
+    """Fetch and extract text from official SHC HTML or PDF judgments."""
+    from io import BytesIO
+    from pypdf import PdfReader
+
+    if not _is_official_shc_url(source_url):
+        raise SHCSearchError("Judgment URL is not an official SHC URL.")
+
+    headers = {"User-Agent": "LegalResearchAgent/1.0"}
+
+    with httpx.Client(
+        timeout=60,
+        follow_redirects=True,
+        verify=True,
+        headers=headers,
+    ) as client:
+        response = client.get(source_url)
+        response.raise_for_status()
+
+    if not _is_official_shc_url(str(response.url)):
+        raise SHCSearchError("Judgment redirected outside official SHC portal.")
+
+    content = response.content
+    content_type = response.headers.get("content-type", "").lower()
+
+    if len(content) > 25 * 1024 * 1024:
+        raise SHCSearchError("Judgment document exceeds 25 MB limit.")
+
+    if content.startswith(b"%PDF") or "application/pdf" in content_type:
+        if not content.startswith(b"%PDF"):
+            raise SHCSearchError("PDF response has an invalid file signature.")
+
+        reader = PdfReader(BytesIO(content))
+
+        if reader.is_encrypted:
+            raise SHCSearchError("Judgment PDF is encrypted.")
+
+        extracted = "\n\n".join(
+            page.extract_text() or ""
+            for page in reader.pages
+        )
+
+    elif "text/html" in content_type:
+        soup = BeautifulSoup(content, "html.parser")
+
+        for element in soup(["script", "style", "head"]):
+            element.decompose()
+
+        paragraphs = [
+            " ".join(p.get_text(" ", strip=True).split())
+            for p in soup.find_all("p")
+        ]
+        extracted = "\n\n".join(p for p in paragraphs if p)
+
+        if len(extracted.strip()) < 100:
+            body = soup.body or soup
+            extracted = body.get_text("\n", strip=True)
+
+    else:
+        raise SHCSearchError(
+            f"Unsupported judgment document content type: {content_type}"
+        )
+
+    extracted = extracted.strip()
+
+    if len(extracted) < 100:
+        raise SHCSearchError("Insufficient judgment text extracted.")
+
+    return extracted
