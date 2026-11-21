@@ -26,7 +26,15 @@ client = TestClient(app)
 PDF_MIME = "application/pdf"
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
-PDF_BYTES = b"%PDF-1.4\n%mock pdf content for testing\n"
+def _build_valid_pdf_bytes() -> bytes:
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("Arial", size=12)
+    pdf.cell(200, 10, text="PDF upload test document")
+    return bytes(pdf.output())
+
+
+PDF_BYTES = _build_valid_pdf_bytes()
 TXT_BYTES = b"this is a plain text file, not a pdf or docx"
 
 
@@ -117,7 +125,7 @@ def test_upload_pdf_as_owner_succeeds():
         assert doc.is_deleted is False
         assert job is not None
         assert job.job_type == "text_extraction"
-        assert job.status == "queued"
+        assert job.status == "completed"
     finally:
         db.close()
 

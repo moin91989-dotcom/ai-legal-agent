@@ -83,16 +83,29 @@ from models.case_claim import CaseClaim  # noqa: F401
 from models.ai_analysis_run import AIAnalysisRun  # noqa: F401
 from models.case_summary import CaseSummary  # noqa: F401
 
+from models.legal_issue import LegalIssue  # noqa: F401
+from models.judgment import Judgment  # noqa: F401
+from models.legal_authority import LegalAuthority  # noqa: F401
+from models.judgment_analysis import JudgmentAnalysis  # noqa: F401
+from models.precedent import Precedent  # noqa: F401
+from models.research_run import ResearchRun  # noqa: F401
+from models.research_source import ResearchSource  # noqa: F401
+from models.research_query import ResearchQuery  # noqa: F401
+
 import api.documents as documents_module
 from api.auth import get_db as auth_get_db
 from api.cases import get_db as cases_get_db
 from api.documents import get_db as documents_get_db
+from api.legal_research import get_db as legal_research_get_db
 from utils.auth import get_db as auth_util_get_db
 
-TEST_DATABASE_URL = os.environ.get(
-    "TEST_DATABASE_URL",
-    "postgresql://postgres:35176504lhr@localhost:5432/ai_legal_agent_test",
-)
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
+
+if not TEST_DATABASE_URL:
+    raise RuntimeError(
+        "TEST_DATABASE_URL is missing. "
+        "Configure it in backend/.env before running tests."
+    )
 
 test_engine = create_engine(TEST_DATABASE_URL)
 TestSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
@@ -160,6 +173,7 @@ def _setup_test_database():
     app.dependency_overrides[auth_get_db] = _override_get_db
     app.dependency_overrides[cases_get_db] = _override_get_db
     app.dependency_overrides[documents_get_db] = _override_get_db
+    app.dependency_overrides[legal_research_get_db] = _override_get_db
     app.dependency_overrides[auth_util_get_db] = _override_get_db
 
     # Background tasks scheduled via BackgroundTasks.add_task() are

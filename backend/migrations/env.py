@@ -17,7 +17,14 @@ from models.case_event import CaseEvent
 from models.case_claim import CaseClaim
 from models.ai_analysis_run import AIAnalysisRun
 from models.case_summary import CaseSummary
-
+from models.legal_issue import LegalIssue
+from models.judgment import Judgment
+from models.legal_authority import LegalAuthority
+from models.judgment_analysis import JudgmentAnalysis
+from models.precedent import Precedent
+from models.research_run import ResearchRun
+from models.research_source import ResearchSource
+from models.research_query import ResearchQuery
 
 # Alembic Config object
 config = context.config
