@@ -194,3 +194,71 @@ def test_get_another_users_research_status_is_rejected():
     )
 
     assert response.status_code == 404
+from models.judgment import Judgment
+
+
+def test_search_judgments_as_authenticated_user():
+    _, token = _register_and_login()
+    marker = uuid.uuid4().hex[:10]
+
+    db = TestSessionLocal()
+    try:
+        judgment = Judgment(
+            title=f"Constitutional Petition Test {marker}",
+            case_number=f"TEST-{marker}",
+            citation=f"2026 SHC {marker}",
+            court="Sindh High Court",
+            source_name="Sindh High Court",
+            verification_status="unverified",
+        )
+        db.add(judgment)
+        db.commit()
+    finally:
+        db.close()
+
+    response = client.get(
+        "/judgments/search",
+        params={"q": marker},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200, response.text
+    results = response.json()
+    assert len(results) == 1
+    assert results[0]["case_number"] == f"TEST-{marker}"
+    assert results[0]["verification_status"] == "unverified"
+
+
+def test_search_judgments_with_court_filter():
+    _, token = _register_and_login()
+    marker = uuid.uuid4().hex[:10]
+
+    db = TestSessionLocal()
+    try:
+        db.add(
+            Judgment(
+                title=f"High Court Filter Test {marker}",
+                case_number=f"FILTER-{marker}",
+                court="Sindh High Court",
+                source_name="Sindh High Court",
+                verification_status="unverified",
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    response = client.get(
+        "/judgments/search",
+        params={"q": marker, "court": "Sindh High Court"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(response.json()) == 1
+
+
+def test_search_judgments_without_auth_is_rejected():
+    response = client.get("/judgments/search")
+
+    assert response.status_code == 401

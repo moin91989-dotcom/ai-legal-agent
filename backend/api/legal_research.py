@@ -1,13 +1,15 @@
-﻿from datetime import datetime, timezone
+from datetime import datetime, timezone
 import json
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from database import SessionLocal
 from models.case import Case
+from models.judgment import Judgment
 from models.research_run import ResearchRun
 from models.user import User
+from schemas.judgment import JudgmentResponse
 from schemas.legal_research import (
     LegalResearchCreate,
     LegalResearchStatusResponse,
@@ -108,3 +110,41 @@ def get_legal_research_status(
         )
 
     return research_run
+
+
+
+@router.get(
+    "/judgments/search",
+    response_model=list[JudgmentResponse],
+)
+def search_judgments(
+    q: str | None = Query(default=None, max_length=200),
+    court: str | None = Query(default=None, max_length=255),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    query = db.query(Judgment)
+
+    if q and q.strip():
+        search_term = f"%{q.strip()}%"
+        query = query.filter(
+            Judgment.title.ilike(search_term)
+            | Judgment.case_number.ilike(search_term)
+            | Judgment.citation.ilike(search_term)
+            | Judgment.judgment_text.ilike(search_term)
+        )
+
+    if court and court.strip():
+        query = query.filter(
+            Judgment.court.ilike(f"%{court.strip()}%")
+        )
+
+    return (
+        query.order_by(Judgment.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+
