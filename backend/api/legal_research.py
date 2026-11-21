@@ -1,8 +1,7 @@
-
+﻿from datetime import datetime, timezone
 import json
-from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from database import SessionLocal
@@ -12,6 +11,9 @@ from models.user import User
 from schemas.legal_research import (
     LegalResearchCreate,
     LegalResearchStatusResponse,
+)
+from services.legal_research.research_executor import (
+    execute_legal_research,
 )
 from utils.auth import get_current_user
 
@@ -36,12 +38,10 @@ def get_db():
 def start_legal_research(
     case_id: int,
     request: LegalResearchCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-
-
-    # Verify case ownership and ensure the case is not deleted.
     case = (
         db.query(Case)
         .filter(
@@ -74,6 +74,11 @@ def start_legal_research(
     db.add(research_run)
     db.commit()
     db.refresh(research_run)
+
+    background_tasks.add_task(
+        execute_legal_research,
+        research_run.id,
+    )
 
     return research_run
 

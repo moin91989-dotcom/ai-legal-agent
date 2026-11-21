@@ -92,7 +92,9 @@ from models.research_run import ResearchRun  # noqa: F401
 from models.research_source import ResearchSource  # noqa: F401
 from models.research_query import ResearchQuery  # noqa: F401
 
+import api.legal_research as legal_research_module
 import api.documents as documents_module
+import services.legal_research.research_executor as research_executor_module
 from api.auth import get_db as auth_get_db
 from api.cases import get_db as cases_get_db
 from api.documents import get_db as documents_get_db
@@ -184,6 +186,12 @@ def _setup_test_database():
     original_background_session_factory = documents_module.BACKGROUND_SESSION_FACTORY
     documents_module.BACKGROUND_SESSION_FACTORY = TestSessionLocal
 
+    original_research_session_factory = research_executor_module.BACKGROUND_SESSION_FACTORY
+    research_executor_module.BACKGROUND_SESSION_FACTORY = TestSessionLocal
+
+    original_execute_legal_research = legal_research_module.execute_legal_research
+    legal_research_module.execute_legal_research = lambda research_run_id: None
+
     files_before = _snapshot_upload_files()
     dirs_before = _snapshot_upload_dirs()
 
@@ -192,6 +200,10 @@ def _setup_test_database():
     finally:
         app.dependency_overrides.clear()
         documents_module.BACKGROUND_SESSION_FACTORY = original_background_session_factory
+
+        research_executor_module.BACKGROUND_SESSION_FACTORY = original_research_session_factory
+
+        legal_research_module.execute_legal_research = original_execute_legal_research
 
         Base.metadata.drop_all(bind=test_engine)
 
