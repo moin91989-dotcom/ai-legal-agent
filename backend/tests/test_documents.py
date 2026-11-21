@@ -15,11 +15,14 @@ from fastapi.testclient import TestClient
 from fpdf import FPDF
 
 from main import app
+import api.cases as cases_api
 from tests.conftest import TestSessionLocal
 from models.user import User
 from models.case import Case
 from models.document import Document
 from models.document_processing_job import DocumentProcessingJob
+from models.ai_analysis_run import AIAnalysisRun
+from models.legal_issue import LegalIssue
 
 client = TestClient(app)
 
@@ -311,5 +314,84 @@ def test_upload_triggers_automatic_extraction_to_completed():
         assert job.started_at is not None
         assert job.finished_at is not None
         assert job.error_message is None
+    finally:
+        db.close()
+
+def test_case_analysis_saves_ai_identified_legal_issues(monkeypatch):
+    _, token = _register_and_login()
+    case_id = _create_case(token)
+
+    known_text = "The defendant failed to perform contractual obligations."
+    pdf_bytes = _build_pdf_with_known_text_bytes(known_text)
+
+    upload = client.post(
+        f"/cases/{case_id}/documents",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("legal_issue_test.pdf", io.BytesIO(pdf_bytes), PDF_MIME)},
+    )
+    assert upload.status_code == 201, upload.text
+    assert upload.json()["processing_status"] == "pending" or upload.json()["processing_status"] == "completed"
+
+    monkeypatch.setattr(
+        cases_api,
+        "analyze_case_text",
+        lambda text: {
+            "summary": "A contractual dispute involving non-performance.",
+            "parties": [],
+            "facts": [],
+            "events": [],
+            "claims": [],
+        },
+    )
+
+    monkeypatch.setattr(
+        cases_api,
+        "identify_legal_issues",
+        lambda text: [{
+            "title": "Breach of contract",
+            "issue_question": "Whether the defendant breached the contract?",
+            "description": "The supplied facts indicate non-performance.",
+            "category": "Contract",
+            "priority": 2,
+            "confidence": 0.9,
+        }],
+    )
+
+    response = client.post(
+        f"/cases/{case_id}/analyze",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert len(body["legal_issues"]) == 1
+    assert body["legal_issues"][0]["title"] == "Breach of contract"
+
+    db = TestSessionLocal()
+    try:
+        analysis_run = (
+            db.query(AIAnalysisRun)
+            .filter(AIAnalysisRun.id == body["analysis_run_id"])
+            .first()
+        )
+        saved_issue = (
+            db.query(LegalIssue)
+            .filter(
+                LegalIssue.case_id == case_id,
+                LegalIssue.ai_analysis_run_id == body["analysis_run_id"],
+            )
+            .first()
+        )
+
+        assert analysis_run is not None
+        assert analysis_run.status == "completed"
+        assert saved_issue is not None
+        assert saved_issue.title == "Breach of contract"
+        assert saved_issue.issue_question == (
+            "Whether the defendant breached the contract?"
+        )
+        assert saved_issue.priority == 2
+        assert saved_issue.confidence == 0.9
+        assert saved_issue.status == "proposed"
     finally:
         db.close()
