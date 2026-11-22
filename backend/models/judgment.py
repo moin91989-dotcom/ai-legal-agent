@@ -1,4 +1,4 @@
-
+﻿
 from sqlalchemy import (
     Column,
     Integer,
@@ -21,7 +21,7 @@ class Judgment(Base):
 
     citation = Column(String(255), nullable=True, index=True)
 
-    case_number = Column(String(255), nullable=True)
+    case_number = Column(Text, nullable=True)
 
     court = Column(String(255), nullable=False, index=True)
 
@@ -82,3 +82,4 @@ class Judgment(Base):
         server_default=func.now(),
         onupdate=func.now()
     )
+
