@@ -315,7 +315,9 @@ def update_shc_judgment_text(
     judgment_text: str,
     session_factory=None,
 ) -> bool:
-    """Attach extracted text to an existing SHC judgment record."""
+    """Save extracted judgment text with hash and retrieval status."""
+    from datetime import datetime, timezone
+
     if not _is_official_shc_url(source_url):
         raise SHCSearchError("Untrusted judgment source URL.")
 
@@ -355,41 +357,67 @@ def update_shc_judgment_text(
         )
 
         if duplicate is not None:
+            judgment.retrieval_status = "duplicate"
+            judgment.retrieval_error = (
+                f"Same document content as judgment ID {duplicate.id}"
+            )
+            session.commit()
             return False
 
         judgment.judgment_text = normalized_text
         judgment.content_hash = content_hash
+        judgment.retrieval_status = "downloaded"
+        judgment.retrieval_error = None
+        judgment.retrieved_at = datetime.now(timezone.utc)
+
         session.commit()
         return True
 
     except Exception:
         session.rollback()
         raise
-
     finally:
         session.close()
 
-def download_shc_judgments_batch(limit: int = 5) -> dict:
-    """Download missing SHC judgment texts in a limited batch."""
+
+def download_shc_judgments_batch(
+    limit: int = 5,
+    retry_failed: bool = False,
+) -> dict:
+    """Download pending SHC judgments or explicitly retry failed ones."""
     if not isinstance(limit, int) or limit < 1 or limit > 25:
         raise ValueError("Batch limit must be between 1 and 25.")
+
+    if not isinstance(retry_failed, bool):
+        raise ValueError("retry_failed must be a boolean.")
 
     from database import SessionLocal
     from models.judgment import Judgment
     import time
 
+    max_attempts = 3
     session = SessionLocal()
 
     try:
-        records = (
-            session.query(Judgment)
-            .filter(
-                Judgment.source_name == "Sindh High Court",
-                Judgment.source_url.isnot(None),
-                (Judgment.judgment_text.is_(None))
-                | (Judgment.judgment_text == ""),
+        query = session.query(Judgment).filter(
+            Judgment.source_name == "Sindh High Court",
+            Judgment.source_url.isnot(None),
+            (Judgment.judgment_text.is_(None))
+            | (Judgment.judgment_text == ""),
+        )
+
+        if retry_failed:
+            query = query.filter(
+                Judgment.retrieval_status == "failed",
+                Judgment.retrieval_attempts < max_attempts,
             )
-            .order_by(Judgment.id.asc())
+        else:
+            query = query.filter(
+                Judgment.retrieval_status == "pending"
+            )
+
+        records = (
+            query.order_by(Judgment.id.asc())
             .limit(limit)
             .all()
         )
@@ -411,28 +439,73 @@ def download_shc_judgments_batch(limit: int = 5) -> dict:
     }
 
     for index, (record_id, source_url) in enumerate(targets):
-        try:
-            text = fetch_shc_judgment_text(source_url)
+        attempt_session = SessionLocal()
 
-            if update_shc_judgment_text(source_url, text):
+        try:
+            record = attempt_session.query(Judgment).filter(
+                Judgment.id == record_id
+            ).first()
+
+            if record is None:
+                raise SHCSearchError("Judgment record no longer exists.")
+
+            if record.retrieval_attempts >= max_attempts:
+                continue
+
+            record.retrieval_attempts += 1
+            attempt_session.commit()
+
+        except Exception:
+            attempt_session.rollback()
+            raise
+        finally:
+            attempt_session.close()
+
+        try:
+            # Unified extractor supports both HTML and PDF.
+            judgment_text = fetch_shc_judgment_document_text(source_url)
+
+            if update_shc_judgment_text(source_url, judgment_text):
                 result["downloaded"] += 1
-                print(f"SUCCESS: Judgment ID {record_id} ({len(text)} characters)")
+                print(
+                    f"SUCCESS: Judgment ID {record_id} "
+                    f"({len(judgment_text)} characters)"
+                )
             else:
                 result["duplicates"] += 1
                 print(f"DUPLICATE: Judgment ID {record_id}")
 
         except Exception as exc:
+            error_message = str(exc)[:4000]
             result["failed"] += 1
             result["errors"].append({
                 "judgment_id": record_id,
-                "error": str(exc),
+                "error": error_message,
             })
-            print(f"FAILED: Judgment ID {record_id}: {exc}")
+
+            error_session = SessionLocal()
+            try:
+                record = error_session.query(Judgment).filter(
+                    Judgment.id == record_id
+                ).first()
+
+                if record is not None:
+                    record.retrieval_status = "failed"
+                    record.retrieval_error = error_message
+                    error_session.commit()
+            except Exception:
+                error_session.rollback()
+                raise
+            finally:
+                error_session.close()
+
+            print(f"FAILED: Judgment ID {record_id}: {error_message}")
 
         if index < len(targets) - 1:
             time.sleep(1)
 
     return result
+
 
 def fetch_shc_judgment_document_text(source_url: str) -> str:
     """Fetch and extract text from official SHC HTML or PDF judgments."""

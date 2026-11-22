@@ -33,6 +33,25 @@ class Judgment(Base):
 
     judgment_text = Column(Text, nullable=True)
 
+    retrieval_status = Column(
+        String(30),
+        nullable=False,
+        default="pending",
+        server_default="pending",
+        index=True
+    )
+
+    retrieval_attempts = Column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0"
+    )
+
+    retrieval_error = Column(Text, nullable=True)
+
+    retrieved_at = Column(DateTime(timezone=True), nullable=True)
+
     source_url = Column(Text, nullable=True)
 
     source_name = Column(String(255), nullable=True)
