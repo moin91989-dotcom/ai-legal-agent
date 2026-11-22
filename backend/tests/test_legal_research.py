@@ -262,3 +262,109 @@ def test_search_judgments_without_auth_is_rejected():
     response = client.get("/judgments/search")
 
     assert response.status_code == 401
+from models.judgment_analysis import JudgmentAnalysis
+
+
+def test_analyze_judgment_saves_analysis(monkeypatch):
+    _, token = _register_and_login()
+    marker = uuid.uuid4().hex[:10]
+
+    expected = {
+        "summary": "The petition was dismissed.",
+        "legal_issues": '["Maintainability"]',
+        "parties_arguments": '["Petitioner challenged the order."]',
+        "court_reasoning": "The court examined the evidence.",
+        "holding": "Petition dismissed.",
+        "legal_principles": '["Natural justice"]',
+        "relevant_paragraphs": '["Paragraph 5"]',
+    }
+
+    monkeypatch.setattr(
+        "api.legal_research.run_judgment_analysis",
+        lambda **kwargs: expected,
+    )
+
+    db = TestSessionLocal()
+    try:
+        judgment = Judgment(
+            title=f"Analysis Test {marker}",
+            court="Lahore High Court",
+            judgment_text="Sample judgment text. " * 30,
+            source_name="Test Source",
+            verification_status="unverified",
+        )
+        db.add(judgment)
+        db.commit()
+        judgment_id = judgment.id
+    finally:
+        db.close()
+
+    response = client.post(
+        f"/judgments/{judgment_id}/analyze",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200, response.text
+    data = response.json()
+
+    assert data["judgment_id"] == judgment_id
+    assert data["court"] == "Lahore High Court"
+    assert data["summary"] == expected["summary"]
+    assert data["legal_issues"] == ["Maintainability"]
+    assert data["analysis_status"] == "completed"
+
+    db = TestSessionLocal()
+    try:
+        saved = (
+            db.query(JudgmentAnalysis)
+            .filter(JudgmentAnalysis.judgment_id == judgment_id)
+            .first()
+        )
+        assert saved is not None
+        assert saved.summary == expected["summary"]
+    finally:
+        db.close()
+
+
+def test_analyze_missing_judgment_returns_404():
+    _, token = _register_and_login()
+
+    response = client.post(
+        "/judgments/999999999/analyze",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 404
+
+
+def test_analyze_judgment_without_text_returns_422():
+    _, token = _register_and_login()
+    marker = uuid.uuid4().hex[:10]
+
+    db = TestSessionLocal()
+    try:
+        judgment = Judgment(
+            title=f"Empty Judgment {marker}",
+            court="Sindh High Court",
+            judgment_text=None,
+            source_name="Test Source",
+            verification_status="unverified",
+        )
+        db.add(judgment)
+        db.commit()
+        judgment_id = judgment.id
+    finally:
+        db.close()
+
+    response = client.post(
+        f"/judgments/{judgment_id}/analyze",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 422
+
+
+def test_analyze_judgment_without_auth_is_rejected():
+    response = client.post("/judgments/1/analyze")
+
+    assert response.status_code == 401

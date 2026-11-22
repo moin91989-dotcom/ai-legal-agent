@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from database import SessionLocal
 from models.case import Case
 from models.judgment import Judgment
+from models.judgment_analysis import JudgmentAnalysis
 from models.research_run import ResearchRun
 from models.user import User
 from schemas.judgment import JudgmentResponse
@@ -18,6 +19,8 @@ from services.legal_research.research_executor import (
     execute_legal_research,
 )
 from utils.auth import get_current_user
+from services.case_analysis import CaseAnalysisError
+from services.legal_research.judgment_analysis import analyze_judgment as run_judgment_analysis
 
 
 router = APIRouter(tags=["Legal Research"])
@@ -148,3 +151,88 @@ def search_judgments(
         .all()
     )
 
+
+
+@router.post("/judgments/{judgment_id}/analyze")
+def analyze_stored_judgment(
+    judgment_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    judgment = (
+        db.query(Judgment)
+        .filter(Judgment.id == judgment_id)
+        .first()
+    )
+
+    if judgment is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Judgment not found",
+        )
+
+    if not judgment.judgment_text:
+        raise HTTPException(
+            status_code=422,
+            detail="Judgment text is not available for analysis.",
+        )
+
+    try:
+        analysis = run_judgment_analysis(
+            judgment_text=judgment.judgment_text,
+            court=judgment.court,
+            title=judgment.title,
+            citation=judgment.citation or "",
+        )
+
+        record = JudgmentAnalysis(
+            judgment_id=judgment.id,
+            summary=analysis["summary"],
+            legal_issues=analysis["legal_issues"],
+            parties_arguments=analysis["parties_arguments"],
+            court_reasoning=analysis["court_reasoning"],
+            holding=analysis["holding"],
+            legal_principles=analysis["legal_principles"],
+            relevant_paragraphs=analysis["relevant_paragraphs"],
+            analysis_status="completed",
+        )
+
+        db.add(record)
+        db.commit()
+        db.refresh(record)
+
+        def decode_value(value):
+            try:
+                return json.loads(value) if value else []
+            except (ValueError, TypeError):
+                return value or ""
+
+        return {
+            "id": record.id,
+            "judgment_id": judgment.id,
+            "title": judgment.title,
+            "court": judgment.court,
+            "citation": judgment.citation,
+            "summary": record.summary,
+            "legal_issues": decode_value(record.legal_issues),
+            "parties_arguments": decode_value(record.parties_arguments),
+            "court_reasoning": record.court_reasoning,
+            "holding": record.holding,
+            "legal_principles": decode_value(record.legal_principles),
+            "relevant_paragraphs": decode_value(
+                record.relevant_paragraphs
+            ),
+            "analysis_status": record.analysis_status,
+            "created_at": record.created_at,
+        }
+
+    except CaseAnalysisError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=502,
+            detail=f"Judgment analysis failed: {str(exc)}",
+        ) from exc
+
+    except Exception:
+        db.rollback()
+        raise
