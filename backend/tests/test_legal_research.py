@@ -368,3 +368,133 @@ def test_analyze_judgment_without_auth_is_rejected():
     response = client.post("/judgments/1/analyze")
 
     assert response.status_code == 401
+
+
+# Pakistan Case Law MCP API tests
+
+def test_caselaw_search_requires_authentication():
+    response = client.get("/caselaw/search?q=constitutional rights")
+    assert response.status_code == 401
+
+
+def test_caselaw_search_authenticated(monkeypatch):
+    import api.legal_research as legal_api
+
+    _, token = _register_and_login()
+    expected = {"total": 1, "items": [{"id": 123}]}
+    captured = {}
+
+    def fake_search(**kwargs):
+        captured.update(kwargs)
+        return expected
+
+    monkeypatch.setattr(legal_api.case_law_mcp, "search_cases", fake_search)
+
+    response = client.get(
+        "/caselaw/search",
+        params={
+            "q": "constitutional rights",
+            "court": "Supreme Court",
+            "year_from": 2020,
+            "year_to": 2026,
+            "limit": 5,
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == expected
+    assert captured["query"] == "constitutional rights"
+    assert captured["court"] == "Supreme Court"
+    assert captured["limit"] == 5
+
+
+def test_caselaw_search_rejects_invalid_filters():
+    _, token = _register_and_login()
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.get(
+        "/caselaw/search",
+        params={"q": "constitutional rights", "sort": "invalid"},
+        headers=headers,
+    )
+    assert response.status_code == 422
+
+    response = client.get(
+        "/caselaw/search",
+        params={
+            "q": "constitutional rights",
+            "year_from": 2025,
+            "year_to": 2020,
+        },
+        headers=headers,
+    )
+    assert response.status_code == 422
+
+
+def test_caselaw_all_seven_routes(monkeypatch):
+    import api.legal_research as legal_api
+
+    _, token = _register_and_login()
+    headers = {"Authorization": f"Bearer {token}"}
+    calls = []
+
+    def fake_provider(**kwargs):
+        calls.append(kwargs)
+        return {"items": [], "ok": True}
+
+    for name in (
+        "search_cases",
+        "search_legal_questions",
+        "lookup_citation",
+        "get_case",
+        "get_case_citations",
+        "get_cases_citing",
+        "get_most_cited_cases",
+    ):
+        monkeypatch.setattr(
+            legal_api.case_law_mcp, name, fake_provider
+        )
+
+    requests = [
+        ("GET", "/caselaw/search", {"q": "constitutional rights"}),
+        ("GET", "/caselaw/search-questions", {"q": "delay in FIR"}),
+        ("GET", "/caselaw/citations/lookup", {"journal": "SCMR"}),
+        ("GET", "/caselaw/cases/123", {}),
+        ("GET", "/caselaw/cases/123/citations", {}),
+        ("GET", "/caselaw/cases/123/cited-by", {}),
+        ("GET", "/caselaw/most-cited", {}),
+    ]
+
+    for method, url, params in requests:
+        response = client.request(
+            method, url, params=params, headers=headers
+        )
+        assert response.status_code == 200, f"{url}: {response.text}"
+        assert response.json()["ok"] is True
+
+    assert len(calls) == 7
+
+
+def test_caselaw_provider_error_returns_502(monkeypatch):
+    import api.legal_research as legal_api
+
+    _, token = _register_and_login()
+
+    def fail_search(**kwargs):
+        raise legal_api.case_law_mcp.PakistanCaseLawMCPError(
+            "Provider unavailable"
+        )
+
+    monkeypatch.setattr(
+        legal_api.case_law_mcp, "search_cases", fail_search
+    )
+
+    response = client.get(
+        "/caselaw/search",
+        params={"q": "constitutional rights"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 502
+    assert "Provider unavailable" in response.json()["detail"]

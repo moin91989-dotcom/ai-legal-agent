@@ -21,6 +21,7 @@ from services.legal_research.research_executor import (
 from utils.auth import get_current_user
 from services.case_analysis import CaseAnalysisError
 from services.legal_research.judgment_analysis import analyze_judgment as run_judgment_analysis
+from services.legal_research import pakistan_case_law_mcp as case_law_mcp
 
 
 router = APIRouter(tags=["Legal Research"])
@@ -236,3 +237,135 @@ def analyze_stored_judgment(
     except Exception:
         db.rollback()
         raise
+
+
+# Pakistan Case Law MCP endpoints
+# Third-party research results; verify citations against official reports.
+
+
+def _run_caselaw_provider(function, **kwargs):
+    try:
+        return function(**kwargs)
+    except case_law_mcp.PakistanCaseLawMCPError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"External Pakistan Case Law provider error: {str(exc)[:1000]}",
+        ) from exc
+
+
+@router.get("/caselaw/search")
+def search_external_caselaw(
+    q: str | None = Query(None, min_length=2, max_length=200),
+    court: str | None = Query(None, max_length=100),
+    judge: str | None = Query(None, max_length=100),
+    author: str | None = Query(None, max_length=100),
+    year_from: int | None = Query(None, ge=1900, le=2100),
+    year_to: int | None = Query(None, ge=1900, le=2100),
+    limit: int = Query(20, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+    sort: str = Query("relevance"),
+    current_user: User = Depends(get_current_user),
+):
+    if sort not in {"relevance", "newest", "court", "recently_added"}:
+        raise HTTPException(status_code=422, detail="Invalid sort option.")
+    if year_from and year_to and year_from > year_to:
+        raise HTTPException(status_code=422, detail="year_from cannot exceed year_to.")
+    return _run_caselaw_provider(
+        case_law_mcp.search_cases,
+        query=q, court=court, judge=judge, author=author,
+        year_from=year_from, year_to=year_to,
+        limit=limit, offset=offset, sort=sort,
+    )
+
+
+@router.get("/caselaw/search-questions")
+def search_external_legal_questions(
+    q: str = Query(..., min_length=2, max_length=200),
+    court: str | None = Query(None, max_length=100),
+    judge: str | None = Query(None, max_length=100),
+    year_from: int | None = Query(None, ge=1900, le=2100),
+    year_to: int | None = Query(None, ge=1900, le=2100),
+    limit: int = Query(20, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+    current_user: User = Depends(get_current_user),
+):
+    if year_from and year_to and year_from > year_to:
+        raise HTTPException(status_code=422, detail="year_from cannot exceed year_to.")
+    return _run_caselaw_provider(
+        case_law_mcp.search_legal_questions,
+        query=q, court=court, judge=judge,
+        year_from=year_from, year_to=year_to,
+        limit=limit, offset=offset,
+    )
+
+
+@router.get("/caselaw/citations/lookup")
+def lookup_external_citation(
+    journal: str = Query(..., min_length=1, max_length=120),
+    year: int | None = Query(None, ge=1900, le=2100),
+    page: int | None = Query(None, ge=1),
+    limit: int = Query(20, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+    current_user: User = Depends(get_current_user),
+):
+    return _run_caselaw_provider(
+        case_law_mcp.lookup_citation,
+        journal=journal, year=year, page=page,
+        limit=limit, offset=offset,
+    )
+
+
+@router.get("/caselaw/cases/{case_id}")
+def get_external_case(
+    case_id: int,
+    section: str = Query("summary"),
+    paras: str | None = Query(None),
+    find: str | None = Query(None, max_length=500),
+    start: int | None = Query(None, ge=0),
+    current_user: User = Depends(get_current_user),
+):
+    if section not in {"summary", "full", "outline"}:
+        raise HTTPException(status_code=422, detail="Invalid case section.")
+    return _run_caselaw_provider(
+        case_law_mcp.get_case,
+        case_id=case_id, section=section,
+        paras=paras, find=find, start=start,
+    )
+
+
+@router.get("/caselaw/cases/{case_id}/citations")
+def get_external_case_citations(
+    case_id: int,
+    limit: int = Query(20, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+    current_user: User = Depends(get_current_user),
+):
+    return _run_caselaw_provider(
+        case_law_mcp.get_case_citations,
+        case_id=case_id, limit=limit, offset=offset,
+    )
+
+
+@router.get("/caselaw/cases/{case_id}/cited-by")
+def get_external_cases_citing(
+    case_id: int,
+    limit: int = Query(20, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+    current_user: User = Depends(get_current_user),
+):
+    return _run_caselaw_provider(
+        case_law_mcp.get_cases_citing,
+        case_id=case_id, limit=limit, offset=offset,
+    )
+
+
+@router.get("/caselaw/most-cited")
+def get_external_most_cited_cases(
+    limit: int = Query(20, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+    current_user: User = Depends(get_current_user),
+):
+    return _run_caselaw_provider(
+        case_law_mcp.get_most_cited_cases,
+        limit=limit, offset=offset,
+    )
