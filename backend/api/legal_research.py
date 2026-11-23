@@ -22,6 +22,7 @@ from utils.auth import get_current_user
 from services.case_analysis import CaseAnalysisError
 from services.legal_research.judgment_analysis import analyze_judgment as run_judgment_analysis
 from services.legal_research import pakistan_case_law_mcp as case_law_mcp
+from services.legal_research import fsc_judgments
 
 
 router = APIRouter(tags=["Legal Research"])
@@ -368,4 +369,45 @@ def get_external_most_cited_cases(
     return _run_caselaw_provider(
         case_law_mcp.get_most_cited_cases,
         limit=limit, offset=offset,
+    )
+
+
+# Official Federal Shariat Court live judgment endpoints.
+
+
+def _run_fsc_provider(function, **kwargs):
+    try:
+        return function(**kwargs)
+    except fsc_judgments.FSCJudgmentError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Federal Shariat Court provider error: {str(exc)[:1000]}",
+        ) from exc
+
+
+@router.get("/fsc/shariat")
+def search_fsc_shariat_judgments(
+    current_user: User = Depends(get_current_user),
+):
+    return _run_fsc_provider(fsc_judgments.fetch_fsc_shariat_records)
+
+
+@router.get("/fsc/criminal")
+def search_fsc_criminal_judgments(
+    case_number: str | None = Query(None, max_length=200),
+    party_name: str | None = Query(None, max_length=200),
+    judge_name: str | None = Query(None, max_length=200),
+    subject: str | None = Query(None, max_length=300),
+    citation: str | None = Query(None, max_length=120),
+    year: str | None = Query(None, pattern=r"^\d{4}$"),
+    current_user: User = Depends(get_current_user),
+):
+    return _run_fsc_provider(
+        fsc_judgments.fetch_fsc_criminal_records,
+        case_number=case_number or "",
+        party_name=party_name or "",
+        judge_name=judge_name or "",
+        subject=subject or "",
+        citation=citation or "",
+        year=year or "",
     )

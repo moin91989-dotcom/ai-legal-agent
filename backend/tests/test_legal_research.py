@@ -498,3 +498,86 @@ def test_caselaw_provider_error_returns_502(monkeypatch):
 
     assert response.status_code == 502
     assert "Provider unavailable" in response.json()["detail"]
+
+def test_fsc_shariat_endpoint_returns_live_records(monkeypatch):
+    import api.legal_research as legal_api
+
+    _, token = _register_and_login()
+    expected = [{"case_number": "Sh.P.NO.10/I of 2023"}]
+    monkeypatch.setattr(
+        legal_api.fsc_judgments,
+        "fetch_fsc_shariat_records",
+        lambda: expected,
+    )
+
+    response = client.get(
+        "/fsc/shariat",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == expected
+
+
+def test_fsc_criminal_endpoint_passes_filters(monkeypatch):
+    import api.legal_research as legal_api
+
+    _, token = _register_and_login()
+    captured = {}
+
+    def fake_provider(**kwargs):
+        captured.update(kwargs)
+        return [{"case_number": "Criminal Appeal No.01/K OF 2022"}]
+
+    monkeypatch.setattr(
+        legal_api.fsc_judgments,
+        "fetch_fsc_criminal_records",
+        fake_provider,
+    )
+
+    response = client.get(
+        "/fsc/criminal",
+        params={
+            "case_number": "Appeal 01",
+            "party_name": "Azmat Khan",
+            "judge_name": "Anwer",
+            "year": "2026",
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert captured["case_number"] == "Appeal 01"
+    assert captured["party_name"] == "Azmat Khan"
+    assert captured["judge_name"] == "Anwer"
+    assert captured["year"] == "2026"
+
+
+def test_fsc_endpoints_require_authentication():
+    assert client.get("/fsc/shariat").status_code == 401
+    assert client.get("/fsc/criminal").status_code == 401
+
+
+def test_fsc_provider_error_returns_502(monkeypatch):
+    import api.legal_research as legal_api
+
+    _, token = _register_and_login()
+
+    def fail_provider(**kwargs):
+        raise legal_api.fsc_judgments.FSCJudgmentError(
+            "FSC unavailable"
+        )
+
+    monkeypatch.setattr(
+        legal_api.fsc_judgments,
+        "fetch_fsc_criminal_records",
+        fail_provider,
+    )
+
+    response = client.get(
+        "/fsc/criminal",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 502
+    assert "FSC unavailable" in response.json()["detail"]
