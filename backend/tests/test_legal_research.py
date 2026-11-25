@@ -7,6 +7,8 @@ from main import app
 from tests.conftest import TestSessionLocal
 from models.case import Case
 from models.research_run import ResearchRun
+from models.judgment import Judgment
+from models.judgment_analysis import JudgmentAnalysis
 
 
 client = TestClient(app)
@@ -581,3 +583,123 @@ def test_fsc_provider_error_returns_502(monkeypatch):
 
     assert response.status_code == 502
     assert "FSC unavailable" in response.json()["detail"]
+
+def _create_report_run(user_id, case_id):
+    db = TestSessionLocal()
+    try:
+        research_run = ResearchRun(
+            case_id=case_id,
+            user_id=user_id,
+            status="completed",
+            progress=100,
+            current_stage="completed",
+        )
+        db.add(research_run)
+        db.commit()
+        db.refresh(research_run)
+        return research_run.id
+    finally:
+        db.close()
+
+
+def test_get_research_report_as_owner_succeeds():
+    user_id, token = _register_and_login()
+    case_id = _create_case(token)
+    research_run_id = _create_report_run(user_id, case_id)
+
+    response = client.get(
+        f"/legal-research/{research_run_id}/report",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["research_run"]["id"] == research_run_id
+    assert body["research_run"]["case_id"] == case_id
+    assert body["research_run"]["status"] == "completed"
+    assert isinstance(body["legal_issues"], list)
+    assert isinstance(body["legal_authorities"], list)
+    assert isinstance(body["judgments"], list)
+    assert isinstance(body["precedents"], list)
+    assert isinstance(body["research_sources"], list)
+    assert isinstance(body["research_queries"], list)
+    assert "generated_at" in body
+
+
+def test_get_research_report_without_auth_is_rejected():
+    response = client.get("/legal-research/1/report")
+    assert response.status_code == 401
+
+
+def test_get_another_users_research_report_is_rejected():
+    owner_id, owner_token = _register_and_login()
+    case_id = _create_case(owner_token)
+    research_run_id = _create_report_run(owner_id, case_id)
+
+    _, other_token = _register_and_login()
+    response = client.get(
+        f"/legal-research/{research_run_id}/report",
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+
+    assert response.status_code == 404
+
+def test_research_report_includes_only_current_run_judgment_analyses():
+    user_id, token = _register_and_login()
+    case_id = _create_case(token)
+    research_run_id = _create_report_run(user_id, case_id)
+    other_run_id = _create_report_run(user_id, case_id)
+
+    db = TestSessionLocal()
+    try:
+        judgment = Judgment(
+            title="Fair Trial Constitutional Judgment",
+            citation="2024 SCMR 100",
+            court="Supreme Court of Pakistan",
+            judgment_text=(
+                "The right to fair trial and due process "
+                "must be protected by courts. " * 20
+            ),
+            verification_status="unverified",
+        )
+        db.add(judgment)
+        db.commit()
+        db.refresh(judgment)
+        judgment_id = judgment.id
+
+        db.add_all([
+            JudgmentAnalysis(
+                judgment_id=judgment_id,
+                research_run_id=research_run_id,
+                summary="Analysis belonging to this research run.",
+                legal_issues="Fair trial and due process.",
+                holding="Fair trial protections must be respected.",
+                analysis_status="completed",
+            ),
+            JudgmentAnalysis(
+                judgment_id=judgment_id,
+                research_run_id=other_run_id,
+                summary="Analysis belonging to another research run.",
+                legal_issues="Different research context.",
+                holding="Different holding.",
+                analysis_status="completed",
+            ),
+        ])
+        db.commit()
+    finally:
+        db.close()
+
+    response = client.get(
+        f"/legal-research/{research_run_id}/report",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert len(body["judgment_analyses"]) == 1
+    analysis = body["judgment_analyses"][0]
+    assert analysis["judgment_id"] == judgment_id
+    assert analysis["summary"] == "Analysis belonging to this research run."
+    assert analysis["analysis_status"] == "completed"
+    assert analysis["legal_issue_id"] is None

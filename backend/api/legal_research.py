@@ -7,6 +7,11 @@ from sqlalchemy.orm import Session
 from database import SessionLocal
 from models.case import Case
 from models.judgment import Judgment
+from models.research_query import ResearchQuery
+from models.research_source import ResearchSource
+from models.precedent import Precedent
+from models.legal_authority import LegalAuthority
+from models.legal_issue import LegalIssue
 from models.judgment_analysis import JudgmentAnalysis
 from models.research_run import ResearchRun
 from models.user import User
@@ -14,6 +19,7 @@ from schemas.judgment import JudgmentResponse
 from schemas.legal_research import (
     LegalResearchCreate,
     LegalResearchStatusResponse,
+    LegalResearchReportResponse,
 )
 from services.legal_research.research_executor import (
     execute_legal_research,
@@ -410,4 +416,175 @@ def search_fsc_criminal_judgments(
         subject=subject or "",
         citation=citation or "",
         year=year or "",
+    )
+
+
+@router.get(
+    "/legal-research/{research_run_id}/report",
+    response_model=LegalResearchReportResponse,
+)
+def get_legal_research_report(
+    research_run_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    research_run = (
+        db.query(ResearchRun)
+        .filter(
+            ResearchRun.id == research_run_id,
+            ResearchRun.user_id == current_user.id,
+        )
+        .first()
+    )
+
+    if research_run is None:
+        raise HTTPException(status_code=404, detail="Research run not found")
+
+    issues = (
+        db.query(LegalIssue)
+        .filter(LegalIssue.case_id == research_run.case_id)
+        .order_by(LegalIssue.id.asc())
+        .all()
+    )
+
+    authorities = (
+        db.query(LegalAuthority)
+        .filter(LegalAuthority.case_id == research_run.case_id)
+        .order_by(LegalAuthority.id.asc())
+        .all()
+    )
+
+    precedents = (
+        db.query(Precedent)
+        .filter(Precedent.case_id == research_run.case_id)
+        .order_by(Precedent.created_at.desc())
+        .all()
+    )
+
+    judgment_ids = list({item.judgment_id for item in precedents})
+    judgments = (
+        db.query(Judgment)
+        .filter(Judgment.id.in_(judgment_ids))
+        .all()
+        if judgment_ids else []
+    )
+
+    judgment_analyses = (
+        db.query(JudgmentAnalysis)
+        .filter(JudgmentAnalysis.research_run_id == research_run.id)
+        .order_by(JudgmentAnalysis.id.asc())
+        .all()
+    )
+
+    sources = (
+        db.query(ResearchSource)
+        .filter(ResearchSource.research_run_id == research_run.id)
+        .order_by(ResearchSource.id.asc())
+        .all()
+    )
+
+    queries = (
+        db.query(ResearchQuery)
+        .filter(ResearchQuery.research_run_id == research_run.id)
+        .order_by(ResearchQuery.id.asc())
+        .all()
+    )
+
+    issue_data = [
+        {
+            "id": item.id,
+            "title": item.title,
+            "issue_question": item.issue_question,
+            "description": item.description,
+            "category": item.category,
+            "priority": item.priority,
+            "confidence": item.confidence,
+            "status": item.status,
+        }
+        for item in issues
+    ]
+
+    authority_data = [
+        {
+            "id": item.id,
+            "legal_issue_id": item.legal_issue_id,
+            "law_name": item.law_name,
+            "provision_type": item.provision_type,
+            "provision_number": item.provision_number,
+            "provision_title": item.provision_title,
+            "provision_text": item.provision_text,
+            "jurisdiction": item.jurisdiction,
+            "source_url": item.source_url,
+            "source_name": item.source_name,
+            "verification_status": item.verification_status,
+            "effective_date": item.effective_date,
+            "amendment_status": item.amendment_status,
+        }
+        for item in authorities
+    ]
+
+    judgment_data = [
+        {
+            "id": item.id,
+            "title": item.title,
+            "citation": item.citation,
+            "case_number": item.case_number,
+            "court": item.court,
+            "bench": item.bench,
+            "judges": item.judges,
+            "decision_date": item.decision_date,
+            "source_url": item.source_url,
+            "source_name": item.source_name,
+            "verification_status": item.verification_status,
+            "retrieval_status": item.retrieval_status,
+        }
+        for item in judgments
+    ]
+
+    judgment_analysis_data = [
+        {
+            "id": item.id,
+            "judgment_id": item.judgment_id,
+            "legal_issue_id": item.legal_issue_id,
+            "summary": item.summary,
+            "legal_issues": item.legal_issues,
+            "parties_arguments": item.parties_arguments,
+            "court_reasoning": item.court_reasoning,
+            "holding": item.holding,
+            "legal_principles": item.legal_principles,
+            "relevant_paragraphs": item.relevant_paragraphs,
+            "model_name": item.model_name,
+            "analysis_status": item.analysis_status,
+            "created_at": item.created_at,
+        }
+        for item in judgment_analyses
+    ]
+
+    precedent_data = [
+        {
+            "id": item.id,
+            "legal_issue_id": item.legal_issue_id,
+            "judgment_id": item.judgment_id,
+            "classification": item.classification,
+            "reasoning": item.reasoning,
+            "fact_similarity": item.fact_similarity,
+            "issue_similarity": item.issue_similarity,
+            "authority_level": item.authority_level,
+            "confidence": item.confidence,
+            "lawyer_review_status": item.lawyer_review_status,
+            "lawyer_notes": item.lawyer_notes,
+        }
+        for item in precedents
+    ]
+
+    return LegalResearchReportResponse(
+        research_run=research_run,
+        legal_issues=issue_data,
+        legal_authorities=authority_data,
+        judgments=judgment_data,
+        judgment_analyses=judgment_analysis_data,
+        precedents=precedent_data,
+        research_sources=sources,
+        research_queries=queries,
+        generated_at=datetime.now(timezone.utc),
     )

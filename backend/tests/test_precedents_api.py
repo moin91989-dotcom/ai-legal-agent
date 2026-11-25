@@ -1,0 +1,144 @@
+﻿import uuid
+
+from fastapi.testclient import TestClient
+
+from main import app
+from tests.conftest import TestSessionLocal
+from models.case import Case
+from models.judgment import Judgment
+from models.legal_issue import LegalIssue
+from models.precedent import Precedent
+
+client = TestClient(app)
+
+
+def _user():
+    email = f"precedent_{uuid.uuid4().hex[:10]}@example.com"
+    password = "TestPassword123!"
+    response = client.post("/auth/register", json={
+        "name": "Precedent Test User",
+        "email": email,
+        "password": password,
+    })
+    assert response.status_code == 200, response.text
+    login = client.post("/auth/login", data={
+        "username": email,
+        "password": password,
+    })
+    assert login.status_code == 200, login.text
+    return response.json()["user_id"], login.json()["access_token"]
+
+
+def _records(user_id):
+    db = TestSessionLocal()
+    try:
+        case = Case(
+            user_id=user_id,
+            case_name="Precedent Test Case",
+            is_deleted=False,
+        )
+        db.add(case)
+        db.commit()
+        db.refresh(case)
+
+        issue = LegalIssue(
+            case_id=case.id,
+            title="Fair trial",
+            issue_question="Whether fair trial right was violated?",
+        )
+        judgment = Judgment(
+            title="Test Judgment",
+            court="Supreme Court of Pakistan",
+            citation="2024 SCMR 100",
+        )
+        db.add_all([issue, judgment])
+        db.commit()
+        db.refresh(issue)
+        db.refresh(judgment)
+        return case.id, issue.id, judgment.id
+    finally:
+        db.close()
+
+
+def _payload(case_id, issue_id, judgment_id):
+    return {
+        "case_id": case_id,
+        "legal_issue_id": issue_id,
+        "judgment_id": judgment_id,
+        "classification": "supporting",
+        "reasoning": "Relevant to fair trial issue.",
+        "fact_similarity": 80,
+        "issue_similarity": 90,
+        "confidence": 0.85,
+    }
+
+
+def test_create_list_and_review_precedent():
+    user_id, token = _user()
+    case_id, issue_id, judgment_id = _records(user_id)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    created = client.post(
+        "/precedents/",
+        json=_payload(case_id, issue_id, judgment_id),
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    precedent_id = created.json()["id"]
+    assert created.json()["lawyer_review_status"] == "pending"
+
+    listed = client.get(
+        f"/precedents/cases/{case_id}?legal_issue_id={issue_id}",
+        headers=headers,
+    )
+    assert listed.status_code == 200, listed.text
+    assert len(listed.json()) == 1
+
+    reviewed = client.patch(
+        f"/precedents/{precedent_id}/review",
+        json={
+            "lawyer_review_status": "approved",
+            "lawyer_notes": "Verified by lawyer.",
+        },
+        headers=headers,
+    )
+    assert reviewed.status_code == 200, reviewed.text
+    assert reviewed.json()["lawyer_review_status"] == "approved"
+
+
+def test_duplicate_precedent_is_rejected():
+    user_id, token = _user()
+    case_id, issue_id, judgment_id = _records(user_id)
+    headers = {"Authorization": f"Bearer {token}"}
+    payload = _payload(case_id, issue_id, judgment_id)
+
+    first = client.post("/precedents/", json=payload, headers=headers)
+    assert first.status_code == 201, first.text
+
+    second = client.post("/precedents/", json=payload, headers=headers)
+    assert second.status_code == 409
+
+
+def test_precedent_endpoints_require_authentication():
+    response = client.get("/precedents/cases/1")
+    assert response.status_code == 401
+
+
+def test_other_users_cannot_create_or_list_precedents():
+    owner_id, owner_token = _user()
+    case_id, issue_id, judgment_id = _records(owner_id)
+    _, other_token = _user()
+
+    headers = {"Authorization": f"Bearer {other_token}"}
+    created = client.post(
+        "/precedents/",
+        json=_payload(case_id, issue_id, judgment_id),
+        headers=headers,
+    )
+    assert created.status_code == 404
+
+    listed = client.get(
+        f"/precedents/cases/{case_id}",
+        headers=headers,
+    )
+    assert listed.status_code == 404

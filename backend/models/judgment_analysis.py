@@ -1,4 +1,3 @@
-
 from sqlalchemy import (
     Column,
     Integer,
@@ -24,18 +23,26 @@ class JudgmentAnalysis(Base):
         index=True
     )
 
+    research_run_id = Column(
+        Integer,
+        ForeignKey("legal_research_runs.id"),
+        nullable=True,
+        index=True
+    )
+
+    legal_issue_id = Column(
+        Integer,
+        ForeignKey("legal_issues.id"),
+        nullable=True,
+        index=True
+    )
+
     summary = Column(Text, nullable=True)
-
     legal_issues = Column(Text, nullable=True)
-
     parties_arguments = Column(Text, nullable=True)
-
     court_reasoning = Column(Text, nullable=True)
-
     holding = Column(Text, nullable=True)
-
     legal_principles = Column(Text, nullable=True)
-
     relevant_paragraphs = Column(Text, nullable=True)
 
     model_name = Column(String(100), nullable=True)

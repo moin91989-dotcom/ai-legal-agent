@@ -11,6 +11,8 @@ from models.legal_issue import LegalIssue
 from models.legal_authority import LegalAuthority
 from models.research_query import ResearchQuery
 from models.research_run import ResearchRun
+from models.judgment import Judgment
+from models.judgment_analysis import JudgmentAnalysis
 
 from services.legal_research.query_builder import (
     build_legal_search_queries,
@@ -22,6 +24,16 @@ from services.legal_research.pakistan_code import (
 from services.legal_research.provision_extractor import (
     download_legal_pdf,
     extract_article_from_pdf,
+)
+from services.legal_research.judgment_query_builder import (
+    build_judgment_search_queries,
+)
+from services.legal_research.judgment_retrieval import (
+    search_local_judgments,
+    search_external_judgments,
+)
+from services.legal_research.judgment_analysis import (
+    analyze_judgment,
 )
 
 
@@ -225,6 +237,161 @@ def execute_legal_research(research_run_id: int) -> None:
                     db.commit()
                     saved_authorities += 1
 
+        # Separate, failure-tolerant judgment research stage.
+        judgment_query_count = 0
+        local_judgment_results = 0
+        external_judgment_results = 0
+        saved_judgment_analyses = 0
+
+        run.current_stage = "building_judgment_queries"
+        run.progress = 92
+        db.commit()
+
+        try:
+            judgment_queries = build_judgment_search_queries(issue_inputs)
+        except Exception as exc:
+            judgment_queries = []
+            retrieval_warnings.append(
+                f"Judgment query generation failed: {str(exc)[:300]}"
+            )
+
+        for judgment_query in judgment_queries:
+            issue_index = judgment_query.get("issue_index")
+
+            if (
+                not isinstance(issue_index, int)
+                or isinstance(issue_index, bool)
+                or issue_index < 0
+                or issue_index >= len(issues)
+            ):
+                retrieval_warnings.append(
+                    "Skipped judgment query with invalid issue index."
+                )
+                continue
+
+            issue = issues[issue_index]
+            query_text = judgment_query["query_text"]
+            judgment_query_count += 1
+
+            run.current_stage = "searching_judgments"
+            db.commit()
+
+            try:
+                local_results = search_local_judgments(
+                    db, query_text, limit=20
+                )
+                if not isinstance(local_results, list):
+                    local_results = []
+            except Exception as exc:
+                local_results = []
+                retrieval_warnings.append(
+                    f"Local judgment search failed: {str(exc)[:300]}"
+                )
+
+            local_judgment_results += len(local_results)
+
+            db.add(ResearchQuery(
+                research_run_id=run.id,
+                legal_issue_id=issue.id,
+                query_text=query_text,
+                query_type="judgment",
+                provider="local_judgments",
+                results_count=len(local_results),
+            ))
+            db.commit()
+
+            for result in local_results:
+                judgment_id = result.get("judgment_id")
+
+                if (
+                    not isinstance(judgment_id, int)
+                    or isinstance(judgment_id, bool)
+                    or not result.get("has_full_text")
+                ):
+                    continue
+
+                judgment = (
+                    db.query(Judgment)
+                    .filter(Judgment.id == judgment_id)
+                    .first()
+                )
+
+                if (
+                    judgment is None
+                    or not isinstance(judgment.judgment_text, str)
+                    or len(judgment.judgment_text.strip()) < 200
+                ):
+                    continue
+
+                existing_analysis = (
+                    db.query(JudgmentAnalysis)
+                    .filter(
+                        JudgmentAnalysis.judgment_id == judgment.id,
+                        JudgmentAnalysis.research_run_id == run.id,
+                        JudgmentAnalysis.legal_issue_id == issue.id,
+                    )
+                    .first()
+                )
+
+                if existing_analysis:
+                    continue
+
+                try:
+                    analysis = analyze_judgment(
+                        judgment_text=judgment.judgment_text,
+                        court=judgment.court or "",
+                        title=judgment.title or "",
+                        citation=judgment.citation or "",
+                    )
+
+                    db.add(JudgmentAnalysis(
+                        judgment_id=judgment.id,
+                        research_run_id=run.id,
+                        legal_issue_id=issue.id,
+                        summary=analysis.get("summary"),
+                        legal_issues=analysis.get("legal_issues"),
+                        parties_arguments=analysis.get("parties_arguments"),
+                        court_reasoning=analysis.get("court_reasoning"),
+                        holding=analysis.get("holding"),
+                        legal_principles=analysis.get("legal_principles"),
+                        relevant_paragraphs=analysis.get("relevant_paragraphs"),
+                        analysis_status="completed",
+                    ))
+                    db.commit()
+                    saved_judgment_analyses += 1
+
+                except Exception as exc:
+                    db.rollback()
+                    retrieval_warnings.append(
+                        f"Judgment analysis failed for judgment "
+                        f"{judgment_id}: {str(exc)[:300]}"
+                    )
+
+            try:
+                external_results = search_external_judgments(
+                    query_text, limit=10
+                )
+                if not isinstance(external_results, list):
+                    external_results = []
+            except Exception as exc:
+                external_results = []
+                retrieval_warnings.append(
+                    f"External case-law search failed: {str(exc)[:300]}"
+                )
+
+            external_judgment_results += len(external_results)
+
+            # Persist query metadata and counts only, never external case content.
+            db.add(ResearchQuery(
+                research_run_id=run.id,
+                legal_issue_id=issue.id,
+                query_text=query_text,
+                query_type="judgment",
+                provider="pakistan_case_law_mcp",
+                results_count=len(external_results),
+            ))
+            db.commit()
+
         run.status = "completed"
         run.progress = 100
         run.current_stage = "completed"
@@ -240,6 +407,10 @@ def execute_legal_research(research_run_id: int) -> None:
                 config = {}
 
         config["saved_authorities"] = saved_authorities
+        config["judgment_queries"] = judgment_query_count
+        config["local_judgment_results"] = local_judgment_results
+        config["external_judgment_results"] = external_judgment_results
+        config["saved_judgment_analyses"] = saved_judgment_analyses
         config["generated_queries"] = len(queries)
         config["retrieval_warnings"] = retrieval_warnings
         config["retrieval_warning_count"] = len(retrieval_warnings)

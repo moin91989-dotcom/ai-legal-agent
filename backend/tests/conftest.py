@@ -93,12 +93,14 @@ from models.research_source import ResearchSource  # noqa: F401
 from models.research_query import ResearchQuery  # noqa: F401
 
 import api.legal_research as legal_research_module
+import api.precedents as precedents_module
 import api.documents as documents_module
 import services.legal_research.research_executor as research_executor_module
 from api.auth import get_db as auth_get_db
 from api.cases import get_db as cases_get_db
 from api.documents import get_db as documents_get_db
 from api.legal_research import get_db as legal_research_get_db
+from api.precedents import get_db as precedents_get_db
 from utils.auth import get_db as auth_util_get_db
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
@@ -176,6 +178,7 @@ def _setup_test_database():
     app.dependency_overrides[cases_get_db] = _override_get_db
     app.dependency_overrides[documents_get_db] = _override_get_db
     app.dependency_overrides[legal_research_get_db] = _override_get_db
+    app.dependency_overrides[precedents_get_db] = _override_get_db
     app.dependency_overrides[auth_util_get_db] = _override_get_db
 
     # Background tasks scheduled via BackgroundTasks.add_task() are

@@ -58,6 +58,7 @@ class LegalResearchReportResponse(BaseModel):
     legal_issues: list[dict[str, Any]] = Field(default_factory=list)
     legal_authorities: list[dict[str, Any]] = Field(default_factory=list)
     judgments: list[dict[str, Any]] = Field(default_factory=list)
+    judgment_analyses: list[dict[str, Any]] = Field(default_factory=list)
     precedents: list[dict[str, Any]] = Field(default_factory=list)
     research_sources: list[ResearchSourceResponse] = Field(default_factory=list)
     research_queries: list[ResearchQueryResponse] = Field(default_factory=list)
