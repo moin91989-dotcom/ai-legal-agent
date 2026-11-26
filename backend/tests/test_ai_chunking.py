@@ -109,3 +109,49 @@ def test_case_analysis_validators_accept_normalized_results():
         normalized = validator(raw_value)
         validated_again = validator(normalized)
         assert validated_again == normalized
+
+
+def test_groq_daily_quota_error_stops_retries(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    class FakeRateLimitError(Exception):
+        status_code = 429
+
+    def fake_create(**kwargs):
+        calls.append(kwargs)
+        raise FakeRateLimitError(
+            "Error 429: tokens per day (TPD) limit exceeded"
+        )
+
+    fake_client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                with_raw_response=SimpleNamespace(
+                    create=fake_create
+                )
+            )
+        )
+    )
+
+    monkeypatch.setattr(
+        case_analysis, "Groq", lambda api_key: fake_client
+    )
+    monkeypatch.setattr(
+        case_analysis, "_wait_for_groq_budget", lambda prompt: None
+    )
+    monkeypatch.setattr(
+        case_analysis, "_update_groq_budget", lambda headers: None
+    )
+    monkeypatch.setattr(
+        case_analysis.os, "getenv", lambda key: "test-api-key"
+    )
+
+    try:
+        case_analysis._call_groq("test prompt")
+        assert False, "Expected daily quota error"
+    except case_analysis.CaseAnalysisError as exc:
+        assert "daily token quota exhausted" in str(exc).lower()
+
+    assert len(calls) == 1

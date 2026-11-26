@@ -260,6 +260,11 @@ def _call_groq(prompt: str) -> str:
             status_code = getattr(exc, "status_code", None)
             error_text = str(exc).lower()
 
+            is_daily_quota = (
+                "tokens per day" in error_text
+                or "tpd" in error_text
+            )
+
             is_rate_limit = (
                 status_code == 429
                 or (
@@ -270,6 +275,16 @@ def _call_groq(prompt: str) -> str:
                     )
                 )
             )
+
+            # Daily quota exhaustion cannot be fixed by short retries.
+            if is_daily_quota:
+                logger.error(
+                    "Groq daily token quota exhausted; stopping retries."
+                )
+                raise CaseAnalysisError(
+                    "Groq daily token quota exhausted. "
+                    "Wait for the provider's daily reset before retrying."
+                ) from exc
 
             if is_rate_limit and attempt < 2:
                 response_obj = getattr(exc, "response", None)
