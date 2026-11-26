@@ -1,4 +1,4 @@
-"""
+﻿"""
 Tests for POST /cases/{case_id}/documents.
 
 These tests run against a separate, disposable PostgreSQL test
@@ -334,8 +334,8 @@ def test_case_analysis_saves_ai_identified_legal_issues(monkeypatch):
 
     monkeypatch.setattr(
         cases_api,
-        "analyze_case_text",
-        lambda text: {
+        "analyze_documents_with_cache",
+        lambda documents, db, analysis_run_id: {
             "summary": "A contractual dispute involving non-performance.",
             "parties": [],
             "facts": [],
@@ -393,5 +393,160 @@ def test_case_analysis_saves_ai_identified_legal_issues(monkeypatch):
         assert saved_issue.priority == 2
         assert saved_issue.confidence == 0.9
         assert saved_issue.status == "proposed"
+    finally:
+        db.close()
+
+
+from models.ai_analysis_chunk import AIAnalysisChunk
+from services import persistent_case_analysis
+
+
+def test_persistent_case_analysis_reuses_completed_chunks(monkeypatch):
+    _, token = _register_and_login()
+    case_id = _create_case(token)
+
+    db = TestSessionLocal()
+    try:
+        document = Document(
+            case_id=case_id,
+            filename="cache_test.pdf",
+            file_path="uploads/cache_test.pdf",
+            file_type="pdf",
+            extracted_text="A fictional tax dispute involving a disputed assessment.",
+            processing_status="completed",
+            page_count=1,
+        )
+        db.add(document)
+
+        first_run = AIAnalysisRun(
+            case_id=case_id,
+            run_type="case_understanding",
+            model_name="openai/gpt-oss-20b",
+            status="running",
+        )
+        db.add(first_run)
+        db.commit()
+        db.refresh(document)
+        db.refresh(first_run)
+
+        calls = []
+
+        def fake_call_groq(prompt):
+            calls.append(prompt)
+            return (
+                '{"summary":"A fictional tax dispute.",'
+                '"parties":[],"facts":[],"events":[],"claims":[]}'
+            )
+
+        monkeypatch.setattr(
+            persistent_case_analysis.case_analysis,
+            "_call_groq",
+            fake_call_groq,
+        )
+
+        first_result = persistent_case_analysis.analyze_documents_with_cache(
+            [document], db, first_run.id
+        )
+
+        second_run = AIAnalysisRun(
+            case_id=case_id,
+            run_type="case_understanding",
+            model_name="openai/gpt-oss-20b",
+            status="running",
+        )
+        db.add(second_run)
+        db.commit()
+        db.refresh(second_run)
+
+        second_result = persistent_case_analysis.analyze_documents_with_cache(
+            [document], db, second_run.id
+        )
+
+        cached_chunks = (
+            db.query(AIAnalysisChunk)
+            .filter(AIAnalysisChunk.document_id == document.id)
+            .all()
+        )
+
+        assert first_result == second_result
+        assert len(calls) == 1
+        assert len(cached_chunks) == 1
+        assert cached_chunks[0].status == "completed"
+        assert cached_chunks[0].analysis_run_id == second_run.id
+
+    finally:
+        db.close()
+
+
+def test_persistent_case_analysis_retries_failed_chunks(monkeypatch):
+    _, token = _register_and_login()
+    case_id = _create_case(token)
+
+    db = TestSessionLocal()
+    try:
+        document = Document(
+            case_id=case_id,
+            filename="retry_test.pdf",
+            file_path="uploads/retry_test.pdf",
+            file_type="pdf",
+            extracted_text="A fictional dispute requiring legal analysis.",
+            processing_status="completed",
+            page_count=1,
+        )
+        db.add(document)
+
+        analysis_run = AIAnalysisRun(
+            case_id=case_id,
+            run_type="case_understanding",
+            model_name="openai/gpt-oss-20b",
+            status="running",
+        )
+        db.add(analysis_run)
+        db.commit()
+        db.refresh(document)
+        db.refresh(analysis_run)
+
+        calls = []
+
+        def fake_call_groq(prompt):
+            calls.append(prompt)
+            if len(calls) == 1:
+                raise RuntimeError("Simulated temporary provider failure")
+
+            return (
+                '{"summary":"Recovered analysis.",'
+                '"parties":[],"facts":[],"events":[],"claims":[]}'
+            )
+
+        monkeypatch.setattr(
+            persistent_case_analysis.case_analysis,
+            "_call_groq",
+            fake_call_groq,
+        )
+
+        try:
+            persistent_case_analysis.analyze_documents_with_cache(
+                [document], db, analysis_run.id
+            )
+            assert False, "First attempt should fail"
+        except RuntimeError as exc:
+            assert "temporary provider failure" in str(exc)
+
+        cached = (
+            db.query(AIAnalysisChunk)
+            .filter(AIAnalysisChunk.document_id == document.id)
+            .one()
+        )
+        assert cached.status == "failed"
+
+        result = persistent_case_analysis.analyze_documents_with_cache(
+            [document], db, analysis_run.id
+        )
+
+        assert len(calls) == 2
+        assert result["summary"] == "Recovered analysis."
+        assert cached.status == "completed"
+        assert cached.result_json is not None
+
     finally:
         db.close()

@@ -8,6 +8,7 @@ from database import engine
 from models.user import User
 from models.case import Case
 from models.document import Document
+from models.ai_analysis_chunk import AIAnalysisChunk
 from api.auth import router as auth_router
 from api.cases import router as cases_router
 from api.documents import router as documents_router

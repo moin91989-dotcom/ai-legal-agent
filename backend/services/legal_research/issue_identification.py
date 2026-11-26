@@ -1,4 +1,5 @@
 ﻿import logging
+import time
 from typing import Any
 
 from services.case_analysis import (
@@ -10,7 +11,7 @@ from services.case_analysis import (
 logger = logging.getLogger(__name__)
 
 MAX_ISSUES = 20
-MAX_INPUT_CHARS = 50000
+MAX_INPUT_CHARS = 300000
 
 
 def _build_issue_prompt(case_context: str) -> str:
@@ -155,6 +156,32 @@ def _validate_issues(result: dict[str, Any]) -> list[dict[str, Any]]:
     return validated
 
 
+def _split_issue_context_into_chunks(
+    text: str,
+    chunk_size: int = 2000,
+) -> list[str]:
+    chunks = []
+    start = 0
+
+    while start < len(text):
+        end = min(start + chunk_size, len(text))
+
+        if end < len(text):
+            boundary = text.rfind("\n", start, end)
+            if boundary <= start + chunk_size // 2:
+                boundary = text.rfind(" ", start, end)
+            if boundary > start + chunk_size // 2:
+                end = boundary + 1
+
+        chunks.append(text[start:end])
+        start = end
+
+    if "".join(chunks) != text:
+        raise CaseAnalysisError("Issue context chunking failed")
+
+    return chunks
+
+
 def identify_legal_issues(case_context: str) -> list[dict[str, Any]]:
     if not isinstance(case_context, str):
         raise CaseAnalysisError("Case context must be a string")
@@ -167,8 +194,37 @@ def identify_legal_issues(case_context: str) -> list[dict[str, Any]]:
     if len(case_context) > MAX_INPUT_CHARS:
         raise CaseAnalysisError("Case context is too large")
 
-    prompt = _build_issue_prompt(case_context)
-    response_text = _call_groq(prompt)
-    result = _extract_json(response_text)
+    chunks = _split_issue_context_into_chunks(case_context)
 
-    return _validate_issues(result)
+    logger.info(
+        "Identifying legal issues from %s chunks (%s characters)",
+        len(chunks),
+        len(case_context),
+    )
+
+    collected = []
+    seen_questions = set()
+
+    for index, chunk in enumerate(chunks, start=1):
+        logger.info(
+            "Identifying issues in chunk %s/%s (%s characters)",
+            index,
+            len(chunks),
+            len(chunk),
+        )
+
+        prompt = _build_issue_prompt(chunk)
+        response_text = _call_groq(prompt)
+        result = _extract_json(response_text)
+        chunk_issues = _validate_issues(result)
+
+        for issue in chunk_issues:
+            normalized_question = issue["issue_question"].casefold().strip()
+
+            if normalized_question in seen_questions:
+                continue
+
+            seen_questions.add(normalized_question)
+            collected.append(issue)
+
+    return _validate_issues({"issues": collected[:MAX_ISSUES]})

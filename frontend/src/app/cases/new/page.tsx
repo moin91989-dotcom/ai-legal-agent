@@ -1,7 +1,8 @@
-
+﻿
 "use client";
 
 import { useState } from "react";
+import { apiFetch } from "@/lib/api";
 
 export default function NewCasePage() {
   const [caseName, setCaseName] = useState("");
@@ -15,9 +16,7 @@ export default function NewCasePage() {
   const handleCreateCase = async (event: React.FormEvent) => {
     event.preventDefault();
 
-    const token = localStorage.getItem("access_token");
-
-    if (!token) {
+    if (!localStorage.getItem("access_token")) {
       setMessage("You are not logged in.");
       return;
     }
@@ -42,13 +41,10 @@ export default function NewCasePage() {
         params.append("description", description);
       }
 
-      const response = await fetch(
-        `http://127.0.0.1:8000/cases/?${params.toString()}`,
+      const response = await apiFetch(
+        `/cases/?${params.toString()}`,
         {
           method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
         }
       );
 
@@ -177,3 +173,4 @@ export default function NewCasePage() {
     </main>
   );
 }
+

@@ -17,6 +17,7 @@ from models.case_event import CaseEvent
 from models.case_claim import CaseClaim
 from models.document import Document
 from services.case_analysis import analyze_case_text, CaseAnalysisError
+from services.persistent_case_analysis import analyze_documents_with_cache
 from services.legal_research.issue_identification import identify_legal_issues
 
 router = APIRouter(prefix="/cases", tags=["Cases"])
@@ -227,14 +228,21 @@ def analyze_case(
 
     try:
         # Run AI analysis
-        result = analyze_case_text(case_text)
+        result = analyze_documents_with_cache(documents, db, analysis_run.id)
 
         # Identify legal issues without making Phase 1 analysis dependent
         # on the success of the separate issue-identification AI call.
         legal_issue_warning = None
 
         try:
-            identified_issues = identify_legal_issues(case_text)
+            compact_issue_context = (
+                f"CASE SUMMARY:\n{result.get('summary', '')}\n\n"
+                f"PARTIES:\n{result.get('parties', [])}\n\n"
+                f"KEY FACTS:\n{result.get('facts', [])}\n\n"
+                f"EVENTS:\n{result.get('events', [])}\n\n"
+                f"CLAIMS AND DEFENCES:\n{result.get('claims', [])}"
+            )
+            identified_issues = identify_legal_issues(compact_issue_context)
         except CaseAnalysisError as exc:
             identified_issues = []
             legal_issue_warning = str(exc)

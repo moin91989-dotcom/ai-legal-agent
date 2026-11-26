@@ -1,6 +1,7 @@
-"use client";
+﻿"use client";
 
 import { useState } from "react";
+import { apiFetch } from "@/lib/api";
 
 export default function Home() {
   const [email, setEmail] = useState("");
@@ -18,8 +19,8 @@ export default function Home() {
       formData.append("username", email);
       formData.append("password", password);
 
-      const response = await fetch(
-        "http://127.0.0.1:8000/auth/login",
+      const response = await apiFetch(
+        "/auth/login",
         {
           method: "POST",
           headers: {

@@ -25,6 +25,7 @@ from models.precedent import Precedent
 from models.research_run import ResearchRun
 from models.research_source import ResearchSource
 from models.research_query import ResearchQuery
+from models.ai_analysis_chunk import AIAnalysisChunk
 
 # Alembic Config object
 config = context.config
