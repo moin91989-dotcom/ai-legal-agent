@@ -155,3 +155,117 @@ def test_groq_daily_quota_error_stops_retries(monkeypatch):
         assert "daily token quota exhausted" in str(exc).lower()
 
     assert len(calls) == 1
+
+def test_groq_daily_usage_is_saved_and_reloaded(tmp_path, monkeypatch):
+    usage_file = tmp_path / "groq_usage.json"
+    monkeypatch.setattr(case_analysis, "GROQ_USAGE_FILE", usage_file)
+
+    case_analysis._record_groq_usage(1250)
+
+    events, total = case_analysis._get_recent_groq_usage()
+
+    assert usage_file.exists()
+    assert len(events) == 1
+    assert total == 1250
+
+
+def test_groq_daily_usage_expires_after_24_hours(tmp_path, monkeypatch):
+    import time
+
+    usage_file = tmp_path / "groq_usage.json"
+    monkeypatch.setattr(case_analysis, "GROQ_USAGE_FILE", usage_file)
+
+    now = time.time()
+    usage_file.write_text(
+        json.dumps({
+            "events": [
+                {"timestamp": now - (25 * 60 * 60), "tokens": 5000},
+                {"timestamp": now - 60, "tokens": 1000},
+            ]
+        }),
+        encoding="utf-8",
+    )
+
+    events, total = case_analysis._get_recent_groq_usage(now)
+
+    assert len(events) == 1
+    assert total == 1000
+
+
+def test_groq_daily_budget_blocks_excess_usage(tmp_path, monkeypatch):
+    usage_file = tmp_path / "groq_usage.json"
+    monkeypatch.setattr(case_analysis, "GROQ_USAGE_FILE", usage_file)
+    monkeypatch.setattr(case_analysis, "GROQ_DAILY_APP_BUDGET", 100)
+    monkeypatch.setattr(case_analysis, "GROQ_MAX_COMPLETION_TOKENS", 10)
+
+    case_analysis._record_groq_usage(95)
+
+    try:
+        case_analysis._check_groq_daily_budget("test")
+        assert False, "Expected daily budget protection"
+    except case_analysis.CaseAnalysisError as exc:
+        assert "budget" in str(exc).lower()
+
+
+def test_groq_daily_budget_fails_closed_on_corrupt_file(tmp_path, monkeypatch):
+    usage_file = tmp_path / "groq_usage.json"
+    usage_file.write_text("{invalid json", encoding="utf-8")
+    monkeypatch.setattr(case_analysis, "GROQ_USAGE_FILE", usage_file)
+
+    try:
+        case_analysis._check_groq_daily_budget("test")
+        assert False, "Expected corrupt usage file error"
+    except case_analysis.CaseAnalysisError as exc:
+        assert "usage tracking" in str(exc).lower()
+
+
+def test_groq_api_response_records_actual_token_usage(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    usage_file = tmp_path / "groq_usage.json"
+    monkeypatch.setattr(case_analysis, "GROQ_USAGE_FILE", usage_file)
+    monkeypatch.setattr(
+        case_analysis, "_check_groq_daily_budget", lambda prompt: None
+    )
+    monkeypatch.setattr(
+        case_analysis, "_wait_for_groq_budget", lambda prompt: None
+    )
+    monkeypatch.setattr(
+        case_analysis, "_update_groq_budget", lambda headers: None
+    )
+    monkeypatch.setattr(
+        case_analysis.os, "getenv", lambda key: "test-api-key"
+    )
+
+    response = SimpleNamespace(
+        usage=SimpleNamespace(total_tokens=875),
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content='{"summary":"Test"}')
+            )
+        ],
+    )
+    raw_response = SimpleNamespace(
+        headers={},
+        parse=lambda: response,
+    )
+    fake_client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                with_raw_response=SimpleNamespace(
+                    create=lambda **kwargs: raw_response
+                )
+            )
+        )
+    )
+    monkeypatch.setattr(
+        case_analysis, "Groq", lambda api_key: fake_client
+    )
+
+    result = case_analysis._call_groq("test prompt")
+
+    events, total = case_analysis._get_recent_groq_usage()
+
+    assert result == '{"summary":"Test"}'
+    assert len(events) == 1
+    assert total == 875

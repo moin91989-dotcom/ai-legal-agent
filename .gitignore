@@ -34,3 +34,8 @@ Thumbs.db
 # Uploads / generated files
 uploads/
 backend/uploads/
+
+# Local Groq usage budget
+backend/.groq_usage.json
+
+backend/.groq_usage.tmp

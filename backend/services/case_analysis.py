@@ -18,6 +18,8 @@ import os
 import re
 import time
 import threading
+from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any
 
 from dotenv import load_dotenv
@@ -127,6 +129,97 @@ GROQ_MODEL = "openai/gpt-oss-20b"
 MAX_INPUT_CHARS = 300000
 
 
+
+GROQ_DAILY_APP_BUDGET = int(os.getenv("GROQ_DAILY_APP_BUDGET", "150000"))
+GROQ_DAILY_WINDOW_SECONDS = 24 * 60 * 60
+GROQ_USAGE_FILE = Path(__file__).resolve().parents[1] / ".groq_usage.json"
+_groq_daily_budget_lock = threading.Lock()
+
+
+def _load_groq_usage_events() -> list[dict[str, Any]]:
+    """Load and validate this application's rolling 24-hour usage records."""
+    if not GROQ_USAGE_FILE.exists():
+        return []
+
+    try:
+        data = json.loads(GROQ_USAGE_FILE.read_text(encoding="utf-8"))
+        events = data.get("events")
+
+        if not isinstance(events, list):
+            raise ValueError("Usage events must be a list")
+
+        for event in events:
+            if not isinstance(event, dict):
+                raise ValueError("Invalid usage event")
+            if not isinstance(event.get("timestamp"), (int, float)):
+                raise ValueError("Invalid usage timestamp")
+            if not isinstance(event.get("tokens"), int) or event["tokens"] < 0:
+                raise ValueError("Invalid usage token count")
+
+        return events
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        logger.error("Groq local usage file is unreadable: %s", exc)
+        raise CaseAnalysisError(
+            "Local Groq usage tracking is unavailable. "
+            "Check the backend .groq_usage.json file before retrying."
+        ) from exc
+
+
+def _save_groq_usage_events(events: list[dict[str, Any]]) -> None:
+    """Atomically save local usage records."""
+    temporary_file = GROQ_USAGE_FILE.with_suffix(".tmp")
+    try:
+        temporary_file.write_text(
+            json.dumps({"events": events}, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        temporary_file.replace(GROQ_USAGE_FILE)
+    except OSError as exc:
+        logger.error("Could not save Groq local usage: %s", exc)
+        raise CaseAnalysisError(
+            "Could not save local Groq usage tracking. "
+            "AI requests are paused to protect the daily budget."
+        ) from exc
+
+
+def _get_recent_groq_usage(now: float | None = None) -> tuple[list[dict[str, Any]], int]:
+    """Return unexpired usage events and their total token count."""
+    current_time = time.time() if now is None else now
+    cutoff = current_time - GROQ_DAILY_WINDOW_SECONDS
+    events = [
+        event for event in _load_groq_usage_events()
+        if cutoff <= event["timestamp"] <= current_time + 60
+    ]
+    total_tokens = sum(event["tokens"] for event in events)
+    return events, total_tokens
+
+
+def _check_groq_daily_budget(prompt: str) -> None:
+    """Block requests whose conservative estimate would exceed the app budget."""
+    with _groq_daily_budget_lock:
+        events, used_tokens = _get_recent_groq_usage()
+        estimated_request = (
+            _estimate_prompt_tokens(prompt) + GROQ_MAX_COMPLETION_TOKENS
+        )
+
+        if used_tokens + estimated_request > GROQ_DAILY_APP_BUDGET:
+            raise CaseAnalysisError(
+                "This application's local Groq 24-hour token budget is "
+                "nearly exhausted. Wait for older usage to expire before "
+                "starting another AI analysis."
+            )
+
+
+def _record_groq_usage(total_tokens: int) -> None:
+    """Persist actual token usage reported by Groq."""
+    if isinstance(total_tokens, bool) or not isinstance(total_tokens, int) or total_tokens < 0:
+        raise CaseAnalysisError("Groq returned invalid token usage information")
+
+    with _groq_daily_budget_lock:
+        events, _ = _get_recent_groq_usage()
+        events.append({"timestamp": time.time(), "tokens": total_tokens})
+        _save_groq_usage_events(events)
+
 class CaseAnalysisError(Exception):
     """Raised when AI case analysis cannot be completed safely."""
 
@@ -232,6 +325,7 @@ def _call_groq(prompt: str) -> str:
         try:
             # Serialize calls so both AI stages share one local TPM view.
             with _groq_request_lock:
+                _check_groq_daily_budget(prompt)
                 _wait_for_groq_budget(prompt)
 
                 raw_response = client.chat.completions.with_raw_response.create(
@@ -245,6 +339,13 @@ def _call_groq(prompt: str) -> str:
 
                 _update_groq_budget(raw_response.headers)
                 response = raw_response.parse()
+                usage = getattr(response, "usage", None)
+                total_tokens = getattr(usage, "total_tokens", None)
+                if total_tokens is None:
+                    raise CaseAnalysisError(
+                        "Groq response did not include token usage information."
+                    )
+                _record_groq_usage(total_tokens)
 
             content = response.choices[0].message.content
 
