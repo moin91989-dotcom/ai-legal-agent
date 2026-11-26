@@ -81,3 +81,31 @@ def test_issue_identification_removes_duplicate_questions(monkeypatch):
         "Was the bank account attachment lawful?"
     )
 
+
+
+def test_case_analysis_validators_accept_normalized_results():
+    raw_party = {
+        "name": "M/s Crescent Industrial Technologies",
+        "role": "Petitioner",
+    }
+    raw_fact = {"fact": "The return was filed on 31 October 2023."}
+    raw_event = {
+        "event": "Show-cause notice issued",
+        "date": "2024-07-15",
+    }
+    raw_claim = {
+        "claim": "The assessment order is unlawful.",
+        "type": "Constitutional",
+    }
+
+    validators = [
+        (case_analysis._validate_party, raw_party),
+        (case_analysis._validate_fact, raw_fact),
+        (case_analysis._validate_event, raw_event),
+        (case_analysis._validate_claim, raw_claim),
+    ]
+
+    for validator, raw_value in validators:
+        normalized = validator(raw_value)
+        validated_again = validator(normalized)
+        assert validated_again == normalized

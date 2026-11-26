@@ -487,6 +487,8 @@ def _validate_fact(item: Any) -> dict[str, Any]:
         )
 
     fact = item.get("fact")
+    if fact is None:
+        fact = item.get("fact_text")
 
     if not isinstance(fact, str) or not fact.strip():
         raise CaseAnalysisError(
@@ -520,6 +522,8 @@ def _validate_event(item: Any) -> dict[str, Any]:
         )
 
     event = item.get("event")
+    if event is None:
+        event = item.get("event_description")
 
     if not isinstance(event, str) or not event.strip():
         raise CaseAnalysisError(
@@ -527,6 +531,8 @@ def _validate_event(item: Any) -> dict[str, Any]:
         )
 
     date = _normalize_null(item.get("date"))
+    if date is None:
+        date = _normalize_null(item.get("event_date"))
 
     if date is not None and not isinstance(date, str):
         raise CaseAnalysisError(
@@ -560,7 +566,11 @@ def _validate_claim(item: Any) -> dict[str, Any]:
         )
 
     claim = item.get("claim")
+    if claim is None:
+        claim = item.get("claim_text")
     claim_type = _normalize_null(item.get("type"))
+    if claim_type is None:
+        claim_type = _normalize_null(item.get("claim_type"))
 
     if not isinstance(claim, str) or not claim.strip():
         raise CaseAnalysisError(
