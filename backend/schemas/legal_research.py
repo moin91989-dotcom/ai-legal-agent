@@ -1,8 +1,9 @@
 
 from datetime import datetime
+import json
 from typing import Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class LegalResearchCreate(BaseModel):
@@ -19,6 +20,19 @@ class LegalResearchStatusResponse(BaseModel):
     progress: int = Field(ge=0, le=100)
     current_stage: Optional[str] = None
     error_message: Optional[str] = None
+    research_config: Optional[dict[str, Any]] = None
+
+    @field_validator("research_config", mode="before")
+    @classmethod
+    def parse_research_config(cls, value):
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+                return parsed if isinstance(parsed, dict) else None
+            except (json.JSONDecodeError, TypeError):
+                return None
+        return value
+
     started_at: Optional[datetime] = None
     finished_at: Optional[datetime] = None
     created_at: datetime

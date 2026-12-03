@@ -1,29 +1,34 @@
-﻿
+
 import json
 import re
+from urllib.parse import urlparse
 from datetime import datetime, timezone
 
 from database import SessionLocal as DefaultSessionLocal
 
 BACKGROUND_SESSION_FACTORY = DefaultSessionLocal
 
+from models.case import Case
 from models.legal_issue import LegalIssue
 from models.legal_authority import LegalAuthority
 from models.research_query import ResearchQuery
+from models.research_source import ResearchSource
 from models.research_run import ResearchRun
 from models.judgment import Judgment
 from models.judgment_analysis import JudgmentAnalysis
 
-from services.legal_research.query_builder import (
-    build_legal_search_queries,
-)
 from services.legal_research.pakistan_code import (
     search_pakistan_code,
     fetch_legislation_pdf_url,
 )
 from services.legal_research.provision_extractor import (
     download_legal_pdf,
-    extract_article_from_pdf,
+    extract_provision_from_pdf,
+    extract_pdf_pages,
+)
+from services.legal_research.legislation_references import (
+    build_legislation_references,
+    verify_legislation_document,
 )
 from services.legal_research.judgment_query_builder import (
     build_judgment_search_queries,
@@ -84,6 +89,15 @@ def execute_legal_research(research_run_id: int) -> None:
         run.started_at = datetime.now(timezone.utc)
         db.commit()
 
+        case = (
+            db.query(Case)
+            .filter(Case.id == run.case_id)
+            .first()
+        )
+
+        if case is None:
+            raise ValueError("Research case was not found.")
+
         issues = (
             db.query(LegalIssue)
             .filter(LegalIssue.case_id == run.case_id)
@@ -99,6 +113,7 @@ def execute_legal_research(research_run_id: int) -> None:
 
         issue_inputs = [
             {
+                "id": issue.id,
                 "issue_question": issue.issue_question,
                 "title": issue.title,
                 "description": issue.description or "",
@@ -106,100 +121,156 @@ def execute_legal_research(research_run_id: int) -> None:
             for issue in issues
         ]
 
-        run.current_stage = "building_search_queries"
+        run.current_stage = "identifying_legislation_references"
         run.progress = 10
         db.commit()
 
-        queries = build_legal_search_queries(issue_inputs)
-
-        if not queries:
-            raise ValueError(
-                "No legislation search queries were generated."
-            )
+        legislation_groups = build_legislation_references(
+            case.description or "",
+            issue_inputs,
+        )
 
         saved_authorities = 0
         retrieval_warnings = []
-        total_queries = len(queries)
 
-        for query_index, query_data in enumerate(queries):
-            issue_index = query_data["issue_index"]
+        if not legislation_groups:
+            retrieval_warnings.append(
+                "No explicitly named legislation and provision references "
+                "were found for Pakistan Code retrieval."
+            )
 
-            if issue_index < 0 or issue_index >= len(issues):
-                retrieval_warnings.append(
-                    f"Invalid issue index {issue_index} "
-                    f"for query '{query_data.get('query_text', '')}'."
-                )
-                continue
+        total_queries = max(len(legislation_groups), 1)
 
-            issue = issues[issue_index]
+        for query_index, group in enumerate(legislation_groups):
+            law_name = group["law_name"]
+            query_text = group["search_query"]
 
             run.current_stage = "searching_pakistan_code"
             run.progress = min(
-                90,
-                15 + int((query_index / total_queries) * 70),
+                85,
+                15 + int((query_index / total_queries) * 65),
             )
             db.commit()
 
             try:
                 results = search_pakistan_code(
-                    query_data["query_text"],
-                    search_type="phrase",
+                    query_text,
+                    search_type="and",
                     max_results=10,
                 )
+                if not isinstance(results, list):
+                    retrieval_warnings.append(
+                        f"Pakistan Code returned an invalid result list "
+                        f"for '{law_name}'."
+                    )
+                    results = []
 
             except Exception as exc:
                 retrieval_warnings.append(
-                    f"Pakistan Code search failed for query "
-                    f"'{query_data['query_text']}': {str(exc)[:300]}"
+                    f"Pakistan Code search failed for '{law_name}': "
+                    f"{str(exc)[:300]}"
                 )
                 results = []
 
             research_query = ResearchQuery(
                 research_run_id=run.id,
-                legal_issue_id=issue.id,
-                query_text=query_data["query_text"],
-                query_type=query_data["query_type"],
+                legal_issue_id=None,
+                query_text=query_text,
+                query_type="legislation",
                 provider="pakistan_code",
                 results_count=len(results),
             )
-
             db.add(research_query)
             db.commit()
 
-            for result in results:
-                article_numbers = _extract_article_numbers(
-                    result.get("description", "")
-                )
+            seen_pdf_urls = set()
 
-                if not article_numbers:
+            for result in results:
+                if not isinstance(result, dict):
+                    continue
+
+                detail_url = result.get("source_url")
+                if not isinstance(detail_url, str) or not detail_url.strip():
+                    retrieval_warnings.append(
+                        f"Pakistan Code returned a result without a valid "
+                        f"source URL for '{law_name}'."
+                    )
                     continue
 
                 try:
-                    pdf_url = fetch_legislation_pdf_url(
-                        result["source_url"]
-                    )
+                    pdf_url = fetch_legislation_pdf_url(detail_url)
 
+                    if not isinstance(pdf_url, str) or not pdf_url.strip():
+                        raise ValueError("No official PDF URL was resolved.")
+
+                    if pdf_url in seen_pdf_urls:
+                        continue
+
+                    seen_pdf_urls.add(pdf_url)
                     pdf_content = download_legal_pdf(pdf_url)
+                    pages = extract_pdf_pages(pdf_content)
+
+                    if not pages or not isinstance(pages[0], dict):
+                        raise ValueError("PDF has no readable first page.")
+
+                    first_page_text = pages[0].get("text", "")
+
+                    if not verify_legislation_document(
+                        first_page_text,
+                        law_name,
+                    ):
+                        retrieval_warnings.append(
+                            f"Downloaded PDF did not match expected law "
+                            f"'{law_name}': {pdf_url}"
+                        )
+                        continue
 
                 except Exception as exc:
                     retrieval_warnings.append(
-                        f"PDF retrieval failed for "
-                        f"'{result.get('title', 'Unknown law')}': "
-                        f"{str(exc)[:300]}"
+                        f"PDF retrieval or identity verification failed "
+                        f"for '{law_name}': {str(exc)[:300]}"
                     )
                     continue
 
-                for article_number in article_numbers:
-                    try:
-                        provision = extract_article_from_pdf(
-                            pdf_content,
-                            article_number,
+                for reference in group["references"]:
+                    issue_id = reference["legal_issue_id"]
+
+                    if issue_id is None:
+                        issue = None
+                    else:
+                        issue = next(
+                            (item for item in issues if item.id == issue_id),
+                            None,
                         )
 
+                        if issue is None:
+                            retrieval_warnings.append(
+                                f"Skipped a provision reference with unknown "
+                                f"legal issue ID {issue_id}."
+                            )
+                            continue
+
+                    provision_type = reference["provision_type"]
+                    base_number = reference["provision_number"]
+                    subsection = reference.get("subsection")
+
+                    stored_number = (
+                        f"{base_number}({subsection})"
+                        if subsection
+                        else base_number
+                    )
+
+                    try:
+                        provision = extract_provision_from_pdf(
+                            pdf_content,
+                            provision_type,
+                            base_number,
+                            subsection=subsection,
+                        )
                     except Exception as exc:
                         retrieval_warnings.append(
-                            f"Article {article_number} extraction failed "
-                            f"from '{result.get('title', 'Unknown law')}': "
+                            f"{provision_type.title()} {stored_number} "
+                            f"extraction failed from '{law_name}': "
                             f"{str(exc)[:300]}"
                         )
                         continue
@@ -208,10 +279,10 @@ def execute_legal_research(research_run_id: int) -> None:
                         db.query(LegalAuthority)
                         .filter(
                             LegalAuthority.case_id == run.case_id,
-                            LegalAuthority.legal_issue_id == issue.id,
-                            LegalAuthority.source_url == result["source_url"],
-                            LegalAuthority.provision_type == "article",
-                            LegalAuthority.provision_number == article_number,
+                            LegalAuthority.legal_issue_id == issue_id,
+                            LegalAuthority.source_url == pdf_url,
+                            LegalAuthority.provision_type == provision_type,
+                            LegalAuthority.provision_number == stored_number,
                         )
                         .first()
                     )
@@ -219,17 +290,24 @@ def execute_legal_research(research_run_id: int) -> None:
                     if existing:
                         continue
 
+                    provision_title = (
+                        f"{provision_type.title()} {base_number} "
+                        f"(subsection {subsection})"
+                        if subsection
+                        else None
+                    )
+
                     authority = LegalAuthority(
                         case_id=run.case_id,
-                        legal_issue_id=issue.id,
-                        law_name=result["title"],
-                        provision_type="article",
-                        provision_number=article_number,
-                        provision_title=None,
+                        legal_issue_id=issue_id,
+                        law_name=law_name,
+                        provision_type=provision_type,
+                        provision_number=stored_number,
+                        provision_title=provision_title,
                         provision_text=provision["provision_text"],
                         jurisdiction="Pakistan",
-                        source_url=result["source_url"],
-                        source_name=result["source_name"],
+                        source_url=pdf_url,
+                        source_name="Pakistan Code",
                         verification_status="unverified",
                     )
 
@@ -381,7 +459,69 @@ def execute_legal_research(research_run_id: int) -> None:
 
             external_judgment_results += len(external_results)
 
-            # Persist query metadata and counts only, never external case content.
+            # Persist external case-law references as unverified sources.
+            seen_external_urls = set()
+
+            for external_result in external_results:
+                if not isinstance(external_result, dict):
+                    continue
+
+                title = external_result.get("title")
+                source_url = external_result.get("source_url")
+
+                if not isinstance(title, str) or not title.strip():
+                    continue
+
+                if not isinstance(source_url, str) or not source_url.strip():
+                    continue
+
+                source_url = source_url.strip()
+                parsed_url = urlparse(source_url)
+
+                if (
+                    parsed_url.scheme.lower() not in ("http", "https")
+                    or not parsed_url.hostname
+                ):
+                    continue
+
+                if source_url in seen_external_urls:
+                    continue
+
+                seen_external_urls.add(source_url)
+
+                existing_source = db.query(ResearchSource).filter(
+                    ResearchSource.research_run_id == run.id,
+                    ResearchSource.source_url == source_url,
+                ).first()
+
+                if existing_source:
+                    continue
+
+                metadata = {
+                    "citation": external_result.get("citation"),
+                    "court": external_result.get("court"),
+                    "year": external_result.get("year"),
+                    "provider": external_result.get("provider"),
+                    "external_case_id": external_result.get("external_case_id"),
+                    "snippet": (
+                        external_result.get("snippet", "")[:3000]
+                        if isinstance(external_result.get("snippet"), str)
+                        else ""
+                    ),
+                }
+
+                db.add(ResearchSource(
+                    research_run_id=run.id,
+                    source_name=title.strip()[:255],
+                    source_type="external_judgment",
+                    source_url=source_url,
+                    verification_status="unverified",
+                    verification_notes=json.dumps(
+                        metadata,
+                        ensure_ascii=False,
+                    ),
+                ))
+
             db.add(ResearchQuery(
                 research_run_id=run.id,
                 legal_issue_id=issue.id,
@@ -411,9 +551,19 @@ def execute_legal_research(research_run_id: int) -> None:
         config["local_judgment_results"] = local_judgment_results
         config["external_judgment_results"] = external_judgment_results
         config["saved_judgment_analyses"] = saved_judgment_analyses
-        config["generated_queries"] = len(queries)
+        config["generated_queries"] = len(legislation_groups)
+        config["legislation_queries"] = len(legislation_groups)
         config["retrieval_warnings"] = retrieval_warnings
         config["retrieval_warning_count"] = len(retrieval_warnings)
+
+        if retrieval_warnings:
+            research_outcome = "completed_with_warnings"
+        elif saved_authorities > 0:
+            research_outcome = "completed_with_authorities"
+        else:
+            research_outcome = "no_authorities_found"
+
+        config["research_outcome"] = research_outcome
 
         run.research_config = json.dumps(config)
 

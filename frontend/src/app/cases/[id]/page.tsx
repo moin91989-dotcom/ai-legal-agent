@@ -79,6 +79,7 @@ type ResearchRun = {
   progress: number;
   current_stage: string | null;
   error_message: string | null;
+  research_config?: Record<string, unknown> | null;
 };
 
 type LegalIssue = {
@@ -104,6 +105,15 @@ type LegalAuthority = {
   verification_status: string | null;
 };
 
+type ResearchSource = {
+  id: number;
+  source_name: string;
+  source_type: string;
+  source_url: string;
+  verification_status: string;
+  verification_notes: string | null;
+};
+
 type ResearchReport = {
   research_run: ResearchRun;
   legal_issues: LegalIssue[];
@@ -111,7 +121,7 @@ type ResearchReport = {
   judgments: Record<string, unknown>[];
   judgment_analyses: Record<string, unknown>[];
   precedents: Record<string, unknown>[];
-  research_sources: Record<string, unknown>[];
+  research_sources: ResearchSource[];
   research_queries: Record<string, unknown>[];
   generated_at: string;
 };
@@ -1259,6 +1269,24 @@ export default function CaseDetailPage() {
                     />
                   </div>
 
+                  {researchRun.research_config?.research_outcome === "completed_with_authorities" && (
+                    <p className="mt-3 text-sm text-green-700">
+                      Official legal provisions retrieved. These provisions are unverified and require lawyer review.
+                    </p>
+                  )}
+
+                  {researchRun.research_config?.research_outcome === "completed_with_warnings" && (
+                    <p className="mt-3 text-sm text-amber-700">
+                      Research completed with retrieval warnings. Some sources may be missing.
+                    </p>
+                  )}
+
+                  {researchRun.research_config?.research_outcome === "no_authorities_found" && (
+                    <p className="mt-3 text-sm text-amber-700">
+                      Research completed, but no official legal provisions were retrieved.
+                    </p>
+                  )}
+
                   {researchRun.error_message && (
                     <p className="mt-3 text-sm text-red-700">
                       {researchRun.error_message}
@@ -1343,6 +1371,77 @@ export default function CaseDetailPage() {
                             )}
                           </div>
                         ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <h4 className="mb-3 font-semibold text-gray-900">
+                      External Judgment References
+                    </h4>
+                    {researchReport.research_sources.filter(
+                      (source) => source.source_type === "external_judgment"
+                    ).length === 0 ? (
+                      <p className="text-sm text-gray-500">
+                        No external judgment references saved for this research run.
+                      </p>
+                    ) : (
+                      <div className="space-y-3">
+                        {researchReport.research_sources
+                          .filter((source) => source.source_type === "external_judgment")
+                          .map((source) => {
+                            let metadata: {
+                              citation?: string | null;
+                              court?: string | null;
+                              year?: string | number | null;
+                              snippet?: string | null;
+                            } = {};
+
+                            try {
+                              metadata = source.verification_notes
+                                ? JSON.parse(source.verification_notes)
+                                : {};
+                            } catch {
+                              metadata = {};
+                            }
+
+                            return (
+                              <div
+                                key={source.id}
+                                className="rounded-lg border border-gray-200 p-4"
+                              >
+                                <p className="font-semibold text-gray-900">
+                                  {source.source_name}
+                                </p>
+                                {(metadata.citation || metadata.court || metadata.year) && (
+                                  <p className="mt-1 text-sm text-gray-600">
+                                    {[metadata.citation, metadata.court, metadata.year]
+                                      .filter(Boolean)
+                                      .join(" ? ")}
+                                  </p>
+                                )}
+                                {metadata.snippet && (
+                                  <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-gray-700">
+                                    {metadata.snippet}
+                                  </p>
+                                )}
+                                <p className="mt-2 text-xs font-medium text-amber-700">
+                                  External reference ? {source.verification_status || "Unverified"}
+                                </p>
+                                <p className="mt-1 text-xs text-gray-500">
+                                  This is a reference/snippet, not a retrieved or verified full judgment.
+                                </p>
+                                <a
+                                  href={source.source_url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="mt-2 inline-block text-sm text-blue-700 hover:underline"
+                                >
+                                  Open Original Source
+                                </a>
+                              </div>
+                            );
+                          })}
                       </div>
                     )}
                   </div>

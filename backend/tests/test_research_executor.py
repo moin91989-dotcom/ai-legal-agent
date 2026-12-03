@@ -7,6 +7,7 @@ from models.case import Case
 from models.legal_issue import LegalIssue
 from models.research_run import ResearchRun
 from models.research_query import ResearchQuery
+from models.research_source import ResearchSource
 from models.legal_authority import LegalAuthority
 from models.judgment import Judgment
 from models.judgment_analysis import JudgmentAnalysis
@@ -29,7 +30,7 @@ def _create_research_records(email="executor_test@example.com"):
     case = Case(
         user_id=user.id,
         case_name="Executor Test Case",
-        description="A test case for legislation research.",
+        description="A constitutional petition under the Constitution of Pakistan.",
     )
     db.add(case)
     db.commit()
@@ -38,7 +39,7 @@ def _create_research_records(email="executor_test@example.com"):
     issue = LegalIssue(
         case_id=case.id,
         title="Fundamental rights",
-        issue_question="Whether the right to fair trial was violated?",
+        issue_question="Whether the right to fair trial was violated under Article 10A?",
         description="Constitutional rights issue.",
         priority=2,
         confidence=0.9,
@@ -84,18 +85,6 @@ def test_executor_completes_and_saves_research(monkeypatch):
 
     monkeypatch.setattr(
         research_executor,
-        "build_legal_search_queries",
-        lambda issues: [
-            {
-                "issue_index": 0,
-                "query_text": "Article 10A fair trial",
-                "query_type": "legislation",
-            }
-        ],
-    )
-
-    monkeypatch.setattr(
-        research_executor,
         "search_pakistan_code",
         lambda *args, **kwargs: [
             {
@@ -121,9 +110,18 @@ def test_executor_completes_and_saves_research(monkeypatch):
 
     monkeypatch.setattr(
         research_executor,
-        "extract_article_from_pdf",
-        lambda content, article_number: {
-            "article_number": article_number,
+        "extract_pdf_pages",
+        lambda content: [
+            {"page": 1, "text": "THE CONSTITUTION OF THE ISLAMIC REPUBLIC OF PAKISTAN"}
+        ],
+    )
+
+    monkeypatch.setattr(
+        research_executor,
+        "extract_provision_from_pdf",
+        lambda content, provision_type, provision_number, subsection=None: {
+            "provision_type": provision_type,
+            "provision_number": provision_number,
             "provision_text": "Right to fair trial and due process.",
             "raw_provision_text": "Right to fair trial and due process.",
             "start_page": 1,
@@ -158,10 +156,18 @@ def test_executor_completes_and_saves_research(monkeypatch):
 
         assert len(queries) == 1
         assert queries[0].provider == "pakistan_code"
+        assert queries[0].query_type == "legislation"
+        assert queries[0].query_text == "Constitution of Pakistan"
+        assert queries[0].legal_issue_id is None
         assert queries[0].results_count == 1
 
         assert len(authorities) == 1
+        assert authorities[0].law_name == "Constitution of Pakistan"
+        assert authorities[0].provision_type == "article"
         assert authorities[0].provision_number == "10A"
+        assert authorities[0].source_url == (
+            "https://www.pakistancode.gov.pk/pdffiles/test.pdf"
+        )
         assert authorities[0].verification_status == "unverified"
         assert authorities[0].provision_text == (
             "Right to fair trial and due process."
@@ -172,6 +178,7 @@ def test_executor_completes_and_saves_research(monkeypatch):
         config = json.loads(run.research_config)
         assert config["generated_queries"] == 1
         assert config["saved_authorities"] == 1
+        assert config["research_outcome"] == "completed_with_authorities"
 
     finally:
         db.close()
@@ -249,15 +256,6 @@ def test_executor_saves_local_judgment_analysis(monkeypatch):
 
     monkeypatch.setattr(
         research_executor,
-        "build_legal_search_queries",
-        lambda issues: [{
-            "issue_index": 0,
-            "query_text": "Article 10A fair trial",
-            "query_type": "legislation",
-        }],
-    )
-    monkeypatch.setattr(
-        research_executor,
         "build_judgment_search_queries",
         lambda issues: [{
             "issue_index": 0,
@@ -287,6 +285,10 @@ def test_executor_saves_local_judgment_analysis(monkeypatch):
         lambda query, limit=10: [{
             "external_case_id": "external-123",
             "title": "External MCP Case",
+            "citation": "2023 SCMR 456",
+            "court": "Supreme Court of Pakistan",
+            "year": 2023,
+            "source_url": "https://example.com/judgments/external-123",
             "snippet": "Transient external case result",
             "provider": "pakistan_case_law_mcp",
             "is_external_reference": True,
@@ -345,11 +347,125 @@ def test_executor_saves_local_judgment_analysis(monkeypatch):
         )
         assert external_saved is None
 
+        external_source = (
+            db.query(ResearchSource)
+            .filter_by(
+                research_run_id=ids["run_id"],
+                source_url="https://example.com/judgments/external-123",
+            )
+            .first()
+        )
+        assert external_source is not None
+        assert external_source.source_name == "External MCP Case"
+        assert external_source.source_type == "external_judgment"
+        assert external_source.verification_status == "unverified"
+
+        source_metadata = json.loads(external_source.verification_notes)
+        assert source_metadata["citation"] == "2023 SCMR 456"
+        assert source_metadata["court"] == "Supreme Court of Pakistan"
+        assert source_metadata["year"] == 2023
+        assert source_metadata["snippet"] == "Transient external case result"
+
         config = json.loads(run.research_config)
         assert config["judgment_queries"] == 1
         assert config["local_judgment_results"] == 1
         assert config["external_judgment_results"] == 1
         assert config["saved_judgment_analyses"] == 1
+        assert config["research_outcome"] == "no_authorities_found"
 
+    finally:
+        db.close()
+
+
+def test_executor_saves_case_level_article_without_issue_link(monkeypatch):
+    ids = _create_research_records(
+        email="executor_case_level_test@example.com"
+    )
+    research_executor.BACKGROUND_SESSION_FACTORY = TestSessionLocal
+
+    db = TestSessionLocal()
+    try:
+        case = db.query(Case).filter_by(id=ids["case_id"]).first()
+        issue = db.query(LegalIssue).filter_by(id=ids["issue_id"]).first()
+
+        case.description = (
+            "A constitutional petition under the Constitution of Pakistan. "
+            "The petitioner invokes Articles 4 and 10A."
+        )
+        issue.issue_question = (
+            "Whether the petitioner received a fair hearing?"
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    monkeypatch.setattr(
+        research_executor,
+        "build_judgment_search_queries",
+        lambda issues: [],
+    )
+    monkeypatch.setattr(
+        research_executor,
+        "search_pakistan_code",
+        lambda *args, **kwargs: [{
+            "title": "Constitution of Pakistan",
+            "description": "Official Constitution PDF",
+            "source_url": "https://www.pakistancode.gov.pk/english/test-constitution",
+            "source_name": "Pakistan Code",
+        }],
+    )
+    monkeypatch.setattr(
+        research_executor,
+        "fetch_legislation_pdf_url",
+        lambda url: "https://www.pakistancode.gov.pk/pdffiles/test-case-level.pdf",
+    )
+    monkeypatch.setattr(
+        research_executor,
+        "download_legal_pdf",
+        lambda url: b"fake-constitution-pdf",
+    )
+    monkeypatch.setattr(
+        research_executor,
+        "extract_pdf_pages",
+        lambda content: [{
+            "page": 1,
+            "text": "THE CONSTITUTION OF THE ISLAMIC REPUBLIC OF PAKISTAN",
+        }],
+    )
+    monkeypatch.setattr(
+        research_executor,
+        "extract_provision_from_pdf",
+        lambda content, provision_type, provision_number, subsection=None: {
+            "provision_type": provision_type,
+            "provision_number": provision_number,
+            "provision_text": "Constitutional provision test text.",
+            "raw_provision_text": "Constitutional provision test text.",
+            "start_page": 1,
+            "end_page": 1,
+            "verification_status": "unverified",
+        },
+    )
+
+    research_executor.execute_legal_research(ids["run_id"])
+
+    db = TestSessionLocal()
+    try:
+        authority = (
+            db.query(LegalAuthority)
+            .filter_by(
+                case_id=ids["case_id"],
+                provision_type="article",
+                provision_number="10A",
+            )
+            .first()
+        )
+
+        assert authority is not None
+        assert authority.law_name == "Constitution of Pakistan"
+        assert authority.legal_issue_id is None
+        assert authority.verification_status == "unverified"
+        assert authority.provision_text == (
+            "Constitutional provision test text."
+        )
     finally:
         db.close()
