@@ -1,4 +1,4 @@
-﻿import pytest
+import pytest
 
 from services.legal_research import provision_extractor
 from services.legal_research.provision_extractor import (
@@ -142,3 +142,250 @@ def test_clean_extracted_provision_preserves_inline_constitutional_brackets():
     result = clean_extracted_provision(text)
 
     assert result == text
+
+
+
+def test_extract_section_111(monkeypatch):
+    fake_pages(monkeypatch, [
+        {
+            "page_number": 1,
+            "text": (
+                "111. Unexplained income or assets.__ "
+                "Where a person has unexplained income or assets, "
+                "the provisions of this section shall apply.\n"
+                "112. Tax on income.__ "
+                "The tax shall be calculated according to law."
+            ),
+        }
+    ])
+
+    result = provision_extractor.extract_provision_from_pdf(
+        b"fake", "section", "111"
+    )
+
+    assert result["provision_type"] == "section"
+    assert result["provision_number"] == "111"
+    assert "unexplained income or assets" in result["provision_text"]
+    assert "112. Tax on income" not in result["provision_text"]
+
+
+def test_extract_section_122(monkeypatch):
+    fake_pages(monkeypatch, [
+        {
+            "page_number": 1,
+            "text": (
+                "122. Amendment of assessments.__ "
+                "The Commissioner may amend an assessment "
+                "in accordance with this section.\n"
+                "123. Best judgment assessment.__ "
+                "The Commissioner may make an assessment."
+            ),
+        }
+    ])
+
+    result = provision_extractor.extract_provision_from_pdf(
+        b"fake", "section", "122"
+    )
+
+    assert result["provision_type"] == "section"
+    assert result["provision_number"] == "122"
+    assert "Commissioner may amend an assessment" in result["provision_text"]
+
+
+def test_extract_section_140_subsection_on_next_line(monkeypatch):
+    fake_pages(monkeypatch, [
+        {
+            "page_number": 1,
+            "text": (
+                "140. Recovery of tax from persons holding money "
+                "on behalf of a taxpayer.\u2014\n"
+                "(1) For the purpose of recovering any tax due by a "
+                "taxpayer, the Commissioner may issue a notice.\n"
+                "141. Tax clearance certificate.__ "
+                "The Commissioner may issue a certificate."
+            ),
+        }
+    ])
+
+    result = provision_extractor.extract_provision_from_pdf(
+        b"fake", "section", "140"
+    )
+
+    assert result["provision_number"] == "140"
+    assert "For the purpose of recovering any tax due" in result["provision_text"]
+    assert "141. Tax clearance certificate" not in result["provision_text"]
+
+def test_extract_section_122_skips_table_of_contents(monkeypatch):
+    fake_pages(monkeypatch, [
+        {
+            "page_number": 1,
+            "text": (
+                "CONTENTS\n"
+                "122. Amendment of assessments ........ 250\n"
+                "123. Best judgment assessment ........ 260\n"
+            ),
+        },
+        {
+            "page_number": 2,
+            "text": (
+                "122. Amendment of assessments.__ "
+                "The Commissioner may amend an assessment "
+                "in accordance with this section.\n"
+                "123. Best judgment assessment.__ "
+                "The Commissioner may make an assessment."
+            ),
+        },
+    ])
+
+    result = provision_extractor.extract_provision_from_pdf(
+        b"fake", "section", "122"
+    )
+
+    assert result["provision_number"] == "122"
+    assert result["start_page"] == 2
+    assert "Commissioner may amend an assessment" in result["provision_text"]
+
+
+def test_next_section_boundary_when_body_marker_is_on_next_line(monkeypatch):
+    fake_pages(monkeypatch, [
+        {
+            "page_number": 1,
+            "text": (
+                "122. Amendment of assessments.__ "
+                "The Commissioner may amend an assessment.\n"
+                "123. Best judgment assessment.\n"
+                "__The Commissioner may make an assessment."
+            ),
+        }
+    ])
+
+    result = provision_extractor.extract_provision_from_pdf(
+        b"fake", "section", "122"
+    )
+
+    assert "The Commissioner may amend an assessment" in result["provision_text"]
+    assert "Best judgment assessment" not in result["provision_text"]
+    assert "The Commissioner may make an assessment" not in result["provision_text"]
+
+def test_extract_specific_section_subsection(monkeypatch):
+    fake_pages(monkeypatch, [
+        {
+            "page_number": 1,
+            "text": (
+                "122. Amendment of assessments.__ "
+                "(1) The Commissioner may amend an assessment.\n"
+                "(9) No amendment shall be made unless the taxpayer "
+                "has been given an opportunity of being heard.\n"
+                "(10) The Commissioner shall communicate the order."
+            ),
+        }
+    ])
+
+    result = provision_extractor.extract_provision_from_pdf(
+        b"fake", "section", "122", subsection="9"
+    )
+
+    assert "opportunity of being heard" in result["provision_text"]
+    assert "(1) The Commissioner" not in result["provision_text"]
+    assert "(10) The Commissioner" not in result["provision_text"]
+
+
+def test_extract_subsection_across_pages(monkeypatch):
+    fake_pages(monkeypatch, [
+        {
+            "page_number": 1,
+            "text": (
+                "122. Amendment of assessments.__ "
+                "(8) Previous subsection text.\n"
+                "(9) No amendment shall be made unless the taxpayer"
+            ),
+        },
+        {
+            "page_number": 2,
+            "text": (
+                "has been given an opportunity of being heard.\n"
+                "(10) The Commissioner shall communicate the order."
+            ),
+        },
+    ])
+
+    result = provision_extractor.extract_provision_from_pdf(
+        b"fake", "section", "122", subsection="9"
+    )
+
+    assert "opportunity of being heard" in result["provision_text"]
+    assert result["start_page"] == 1
+    assert result["end_page"] == 2
+    assert "(8) Previous subsection" not in result["provision_text"]
+    assert "(10) The Commissioner" not in result["provision_text"]
+
+def test_subsection_excludes_footnotes_and_next_section(monkeypatch):
+    fake_pages(monkeypatch, [
+        {
+            "page_number": 1,
+            "text": (
+                "122. Amendment of assessments.__\n"
+                "5[(9) No assessment shall be amended unless "
+                "the taxpayer has been heard] 6[:\n"
+                "7[Provided that order shall be made within one year "
+                "of issuance of show cause notice.\n"
+                "1 Added by the Finance Act, 2010.\n"
+                "7 Provisos substituted by the Finance Act, 2025.\n"
+                "   Provided that the old period was one hundred "
+                "and eighty days.\n"
+            ),
+        },
+        {
+            "page_number": 2,
+            "text": (
+                "reasons to be recorded in writing, and shall not "
+                "exceed ninety days.\n"
+                "Provided further that adjournments shall be excluded.] ]\n"
+                "1[122A. Revision by the Commissioner.?(1) "
+                "The Commissioner may call for the record."
+            ),
+        },
+    ])
+
+    result = provision_extractor.extract_provision_from_pdf(
+        b"fake", "section", "122", subsection="9"
+    )
+
+    extracted = result["provision_text"]
+
+    assert "No assessment shall be amended" in extracted
+    assert "within one year" in extracted
+    assert "reasons to be recorded in writing" in extracted
+    assert "Provided further" in extracted
+    assert "Provisos substituted by the Finance Act, 2025" not in extracted
+    assert "old period was one hundred" not in extracted
+    assert "122A." not in extracted
+
+def test_clean_extracted_provision_removes_chapter_header_and_page_number():
+    text = (
+        "5[(9) No assessment shall be amended.\n"
+        "Chapter X - Procedure________________\n"
+        "251\n"
+        "reasons to be recorded in writing.\n"
+    )
+
+    cleaned = provision_extractor.clean_extracted_provision(text)
+
+    assert "Chapter X" not in cleaned
+    assert "\n251\n" not in cleaned
+    assert "No assessment shall be amended" in cleaned
+    assert "reasons to be recorded in writing" in cleaned
+
+
+def test_clean_extracted_provision_preserves_numbered_legal_clauses():
+    text = (
+        "(1) The Commissioner may amend an assessment.\n"
+        "(2) The taxpayer shall be given an opportunity of hearing.\n"
+        "1. This Act may be called the Income Tax Ordinance.\n"
+    )
+
+    cleaned = provision_extractor.clean_extracted_provision(text)
+
+    assert "(1) The Commissioner may amend an assessment." in cleaned
+    assert "(2) The taxpayer shall be given an opportunity of hearing." in cleaned
+    assert "1. This Act may be called the Income Tax Ordinance." in cleaned
