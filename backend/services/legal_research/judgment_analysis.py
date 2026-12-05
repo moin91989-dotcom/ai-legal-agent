@@ -28,7 +28,7 @@ def _split_judgment_into_chunks(
         end = min(start + chunk_size, text_length)
 
         if end < text_length:
-            boundary = judgment_text.rfind("\\n", start + chunk_size // 2, end)
+            boundary = judgment_text.rfind("\n", start + chunk_size // 2, end)
             if boundary == -1:
                 boundary = judgment_text.rfind(" ", start + chunk_size // 2, end)
             if boundary > start:
@@ -134,6 +134,8 @@ STRICT RULES:
 1. Never invent facts, laws, citations, arguments or quotations.
 2. Do not use external legal knowledge to fill missing information.
 3. Distinguish the parties' arguments from the court's findings.
+   A party's allegation, submission, or assertion is NOT an established fact
+   unless the court expressly accepts or finds it to be true.
 4. Identify the actual holding separately from observations.
 5. Distinguish binding legal principles from incidental observations
    wherever the judgment supports that distinction.
@@ -251,6 +253,8 @@ STRICT RULES:
 1. Use ONLY information present in these chunk analyses.
 2. Do not invent facts, arguments, laws, citations or quotations.
 3. Do not treat an argument in one chunk as a court finding.
+   A party's allegation or submission must not be presented as an established
+   fact unless the court expressly accepts or finds it to be true.
 4. Distinguish the final holding from observations.
 5. Remove repeated issues and principles.
 6. Preserve paragraph references only when provided.

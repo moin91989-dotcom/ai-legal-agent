@@ -6,6 +6,44 @@ from services.case_analysis import CaseAnalysisError
 from services.legal_research import judgment_analysis
 
 
+def test_analysis_prompts_distinguish_allegations_from_established_facts(monkeypatch):
+    prompts = []
+
+    response = {
+        "summary": "Judgment summary.",
+        "legal_issues": [],
+        "parties_arguments": [],
+        "court_reasoning": "",
+        "holding": "",
+        "legal_principles": [],
+        "relevant_paragraphs": [],
+    }
+
+    def fake_groq(prompt):
+        prompts.append(prompt)
+        return json.dumps(response)
+
+    monkeypatch.setattr(judgment_analysis, "_call_groq", fake_groq)
+
+    judgment_analysis.analyze_judgment(
+        judgment_text="This is a sample judgment. " * 20,
+        court="Supreme Court of Pakistan",
+    )
+
+    long_text = "This is a judgment paragraph. " * 1800
+    judgment_analysis.analyze_judgment(
+        judgment_text=long_text,
+        court="Supreme Court of Pakistan",
+    )
+
+    assert len(prompts) >= 3
+
+    for prompt in (prompts[0], prompts[-1]):
+        normalized_prompt = " ".join(prompt.split())
+        assert "established fact" in normalized_prompt
+        assert "expressly accepts or finds it to be true" in normalized_prompt
+
+
 def test_analyze_judgment_returns_structured_analysis(monkeypatch):
     expected = {
         "summary": "The court dismissed the petition.",
@@ -102,6 +140,19 @@ def test_analyze_judgment_handles_ai_failure(monkeypatch):
             court="Supreme Court of Pakistan",
         )
 import json
+
+
+def test_split_judgment_prefers_actual_newline_boundary():
+    original = ("A" * 60) + "\n" + ("B" * 60)
+
+    chunks = judgment_analysis._split_judgment_into_chunks(
+        original,
+        chunk_size=80,
+    )
+
+    assert len(chunks) == 2
+    assert chunks[0].endswith("\n")
+    assert "".join(chunks) == original
 
 
 def test_split_judgment_preserves_all_text():
