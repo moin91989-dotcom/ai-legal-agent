@@ -1,4 +1,4 @@
-
+﻿
 import json
 import re
 from urllib.parse import urlparse
@@ -319,6 +319,10 @@ def execute_legal_research(research_run_id: int) -> None:
         judgment_query_count = 0
         local_judgment_results = 0
         external_judgment_results = 0
+        attempted_external_case_ids = set()
+        external_full_text_retrieval_attempts = 0
+        external_full_text_retrieved = 0
+        external_full_text_retrieval_failures = 0
         saved_judgment_analyses = 0
 
         run.current_stage = "building_judgment_queries"
@@ -459,6 +463,48 @@ def execute_legal_research(research_run_id: int) -> None:
 
             external_judgment_results += len(external_results)
 
+            # Retrieve a controlled number of unique external full-text judgments.
+            for external_result in external_results:
+                if external_full_text_retrieval_attempts >= 5:
+                    break
+
+                if not isinstance(external_result, dict):
+                    continue
+
+                external_case_id = external_result.get("external_case_id")
+                if (
+                    not isinstance(external_case_id, int)
+                    or isinstance(external_case_id, bool)
+                    or external_case_id <= 0
+                    or external_case_id in attempted_external_case_ids
+                ):
+                    continue
+
+                attempted_external_case_ids.add(external_case_id)
+                external_full_text_retrieval_attempts += 1
+
+                try:
+                    from services.legal_research.external_judgment_retrieval import (
+                        retrieve_and_persist_external_judgment,
+                    )
+
+                    retrieval_result = retrieve_and_persist_external_judgment(
+                        db,
+                        external_case_id,
+                    )
+
+                    if retrieval_result.get("success"):
+                        external_full_text_retrieved += 1
+                    else:
+                        external_full_text_retrieval_failures += 1
+
+                except Exception as exc:
+                    external_full_text_retrieval_failures += 1
+                    retrieval_warnings.append(
+                        f"External full-text retrieval failed for "
+                        f"{external_case_id}: {str(exc)[:200]}"
+                    )
+
             # Persist external case-law references as unverified sources.
             seen_external_urls = set()
 
@@ -550,6 +596,9 @@ def execute_legal_research(research_run_id: int) -> None:
         config["judgment_queries"] = judgment_query_count
         config["local_judgment_results"] = local_judgment_results
         config["external_judgment_results"] = external_judgment_results
+        config["external_full_text_retrieval_attempts"] = external_full_text_retrieval_attempts
+        config["external_full_text_retrieved"] = external_full_text_retrieved
+        config["external_full_text_retrieval_failures"] = external_full_text_retrieval_failures
         config["saved_judgment_analyses"] = saved_judgment_analyses
         config["generated_queries"] = len(legislation_groups)
         config["legislation_queries"] = len(legislation_groups)

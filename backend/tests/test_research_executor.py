@@ -1,4 +1,4 @@
-
+﻿
 import json
 
 from tests.conftest import TestSessionLocal
@@ -257,11 +257,18 @@ def test_executor_saves_local_judgment_analysis(monkeypatch):
     monkeypatch.setattr(
         research_executor,
         "build_judgment_search_queries",
-        lambda issues: [{
-            "issue_index": 0,
-            "query_text": "fair trial constitutional judgment",
-            "query_type": "judgment",
-        }],
+        lambda issues: [
+            {
+                "issue_index": 0,
+                "query_text": "fair trial constitutional judgment",
+                "query_type": "judgment",
+            },
+            {
+                "issue_index": 0,
+                "query_text": "due process constitutional judgment",
+                "query_type": "judgment",
+            },
+        ],
     )
     monkeypatch.setattr(
         research_executor,
@@ -279,11 +286,37 @@ def test_executor_saves_local_judgment_analysis(monkeypatch):
             "provider": "local_judgments",
         }],
     )
+    mcp_get_case_calls = []
+
+    def fake_get_case(case_id, section="full"):
+        mcp_get_case_calls.append((case_id, section))
+        return {
+            "id": case_id,
+            "title": "External MCP Case",
+            "citation": "2023 SCMR 456",
+            "court": "Supreme Court of Pakistan",
+            "judges": ["Test Judge"],
+            "year": 2023,
+            "case_no": "Civil Petition 100 of 2023",
+            "date": "2023-01-15",
+            "result": "Petition allowed",
+            "url": "https://pakistancaselaw.com/case/187474",
+            "author": "Test Author",
+            "headnote": {"summary": "Test summary"},
+            "body_chars_total": 500,
+            "body_truncated": False,
+            "body_text": "Full judgment text for integration testing. " * 15,
+        }
+
+    monkeypatch.setattr(
+        "services.legal_research.external_judgment_retrieval.get_case",
+        fake_get_case,
+    )
     monkeypatch.setattr(
         research_executor,
         "search_external_judgments",
         lambda query, limit=10: [{
-            "external_case_id": "external-123",
+            "external_case_id": 187474,
             "title": "External MCP Case",
             "citation": "2023 SCMR 456",
             "court": "Supreme Court of Pakistan",
@@ -345,7 +378,15 @@ def test_executor_saves_local_judgment_analysis(monkeypatch):
             .filter_by(title="External MCP Case")
             .first()
         )
-        assert external_saved is None
+        assert external_saved is not None
+        assert external_saved.citation == "2023 SCMR 456"
+        assert external_saved.court == "Supreme Court of Pakistan"
+        assert external_saved.judgment_text == (
+            "Full judgment text for integration testing. " * 15
+        ).strip()
+        assert external_saved.retrieval_status == "downloaded"
+        assert external_saved.verification_status == "unverified"
+        assert external_saved.source_name == "Pakistan Case Law MCP"
 
         external_source = (
             db.query(ResearchSource)
@@ -367,9 +408,13 @@ def test_executor_saves_local_judgment_analysis(monkeypatch):
         assert source_metadata["snippet"] == "Transient external case result"
 
         config = json.loads(run.research_config)
-        assert config["judgment_queries"] == 1
-        assert config["local_judgment_results"] == 1
-        assert config["external_judgment_results"] == 1
+        assert config["judgment_queries"] == 2
+        assert config["local_judgment_results"] == 2
+        assert config["external_judgment_results"] == 2
+        assert mcp_get_case_calls == [(187474, "full")]
+        assert config["external_full_text_retrieval_attempts"] == 1
+        assert config["external_full_text_retrieved"] == 1
+        assert config["external_full_text_retrieval_failures"] == 0
         assert config["saved_judgment_analyses"] == 1
         assert config["research_outcome"] == "no_authorities_found"
 
@@ -467,5 +512,111 @@ def test_executor_saves_case_level_article_without_issue_link(monkeypatch):
         assert authority.provision_text == (
             "Constitutional provision test text."
         )
+    finally:
+        db.close()
+
+
+def test_executor_continues_when_external_full_text_retrieval_fails(monkeypatch):
+    ids = _create_research_records(
+        email="executor_mcp_failure_test@example.com"
+    )
+    research_executor.BACKGROUND_SESSION_FACTORY = TestSessionLocal
+
+    monkeypatch.setattr(
+        research_executor,
+        "build_judgment_search_queries",
+        lambda issues: [
+            {
+                "issue_index": 0,
+                "query_text": "fair trial constitutional judgment",
+                "query_type": "judgment",
+            },
+            {
+                "issue_index": 0,
+                "query_text": "due process constitutional judgment",
+                "query_type": "judgment",
+            },
+        ],
+    )
+    monkeypatch.setattr(
+        research_executor,
+        "search_pakistan_code",
+        lambda *args, **kwargs: [],
+    )
+    monkeypatch.setattr(
+        research_executor,
+        "search_local_judgments",
+        lambda db, query, limit=20: [],
+    )
+    monkeypatch.setattr(
+        research_executor,
+        "search_external_judgments",
+        lambda query, limit=10: [{
+            "external_case_id": 187474,
+            "title": "External MCP Failure Case",
+            "citation": "2023 SCMR 456",
+            "court": "Supreme Court of Pakistan",
+            "year": 2023,
+            "source_url": "https://example.com/judgments/mcp-failure",
+            "snippet": "External case reference",
+            "provider": "pakistan_case_law_mcp",
+            "is_external_reference": True,
+        }],
+    )
+
+    mcp_get_case_calls = []
+
+    def fail_full_text(case_id, section="full"):
+        mcp_get_case_calls.append((case_id, section))
+        raise RuntimeError("MCP full-text service unavailable")
+
+    monkeypatch.setattr(
+        "services.legal_research.external_judgment_retrieval.get_case",
+        fail_full_text,
+    )
+
+    research_executor.execute_legal_research(ids["run_id"])
+
+    db = TestSessionLocal()
+    try:
+        run = db.query(ResearchRun).filter_by(id=ids["run_id"]).first()
+
+        config = json.loads(run.research_config)
+
+        external_source = (
+            db.query(ResearchSource)
+            .filter_by(
+                research_run_id=ids["run_id"],
+                source_url="https://example.com/judgments/mcp-failure",
+            )
+            .first()
+        )
+
+        assert run.status == "completed", run.error_message
+        assert config["external_judgment_results"] == 2
+        assert mcp_get_case_calls == [(187474, "full")]
+        assert config["external_full_text_retrieval_attempts"] == 1
+        assert config["external_full_text_retrieved"] == 0
+        assert config["external_full_text_retrieval_failures"] == 1
+        warnings = config["retrieval_warnings"]
+        assert any(
+            "External full-text retrieval failed for 187474" in warning
+            for warning in warnings
+        )
+        assert any(
+            "MCP full-text service unavailable" in warning
+            for warning in warnings
+        )
+
+        assert external_source is not None
+        assert external_source.source_name == "External MCP Failure Case"
+
+        failed_judgment = (
+            db.query(Judgment)
+            .filter_by(title="External MCP Failure Case")
+            .first()
+        )
+        assert failed_judgment is None
+
     finally:
         db.close()
