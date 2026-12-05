@@ -320,6 +320,8 @@ def execute_legal_research(research_run_id: int) -> None:
         local_judgment_results = 0
         external_judgment_results = 0
         attempted_external_case_ids = set()
+        external_judgment_ids = {}
+        external_judgment_analyses = 0
         external_full_text_retrieval_attempts = 0
         external_full_text_retrieved = 0
         external_full_text_retrieval_failures = 0
@@ -463,11 +465,8 @@ def execute_legal_research(research_run_id: int) -> None:
 
             external_judgment_results += len(external_results)
 
-            # Retrieve a controlled number of unique external full-text judgments.
+            # Retrieve and analyze a controlled number of unique external judgments.
             for external_result in external_results:
-                if external_full_text_retrieval_attempts >= 5:
-                    break
-
                 if not isinstance(external_result, dict):
                     continue
 
@@ -476,33 +475,119 @@ def execute_legal_research(research_run_id: int) -> None:
                     not isinstance(external_case_id, int)
                     or isinstance(external_case_id, bool)
                     or external_case_id <= 0
-                    or external_case_id in attempted_external_case_ids
                 ):
                     continue
 
-                attempted_external_case_ids.add(external_case_id)
-                external_full_text_retrieval_attempts += 1
+                judgment_id = external_judgment_ids.get(external_case_id)
+
+                # Retrieve each external case at most once per research run.
+                if judgment_id is None:
+                    if external_case_id in attempted_external_case_ids:
+                        continue
+
+                    if external_full_text_retrieval_attempts >= 5:
+                        continue
+
+                    attempted_external_case_ids.add(external_case_id)
+                    external_full_text_retrieval_attempts += 1
+
+                    try:
+                        from services.legal_research.external_judgment_retrieval import (
+                            retrieve_and_persist_external_judgment,
+                        )
+
+                        retrieval_result = retrieve_and_persist_external_judgment(
+                            db,
+                            external_case_id,
+                        )
+
+                        if not retrieval_result.get("success"):
+                            external_full_text_retrieval_failures += 1
+                            continue
+
+                        judgment_id = retrieval_result.get("judgment_id")
+                        if (
+                            not isinstance(judgment_id, int)
+                            or isinstance(judgment_id, bool)
+                            or judgment_id <= 0
+                        ):
+                            external_full_text_retrieval_failures += 1
+                            retrieval_warnings.append(
+                                f"External retrieval returned no valid judgment ID "
+                                f"for case {external_case_id}."
+                            )
+                            continue
+
+                        # Persist retrieved text before attempting AI analysis.
+                        db.commit()
+                        external_judgment_ids[external_case_id] = judgment_id
+                        external_full_text_retrieved += 1
+
+                    except Exception as exc:
+                        db.rollback()
+                        external_full_text_retrieval_failures += 1
+                        retrieval_warnings.append(
+                            f"External full-text retrieval failed for "
+                            f"{external_case_id}: {str(exc)[:200]}"
+                        )
+                        continue
+
+                judgment = (
+                    db.query(Judgment)
+                    .filter(Judgment.id == judgment_id)
+                    .first()
+                )
+
+                if (
+                    judgment is None
+                    or not isinstance(judgment.judgment_text, str)
+                    or len(judgment.judgment_text.strip()) < 200
+                ):
+                    continue
+
+                existing_analysis = (
+                    db.query(JudgmentAnalysis)
+                    .filter(
+                        JudgmentAnalysis.judgment_id == judgment.id,
+                        JudgmentAnalysis.research_run_id == run.id,
+                        JudgmentAnalysis.legal_issue_id == issue.id,
+                    )
+                    .first()
+                )
+
+                if existing_analysis:
+                    continue
 
                 try:
-                    from services.legal_research.external_judgment_retrieval import (
-                        retrieve_and_persist_external_judgment,
+                    analysis = analyze_judgment(
+                        judgment_text=judgment.judgment_text,
+                        court=judgment.court or "",
+                        title=judgment.title or "",
+                        citation=judgment.citation or "",
                     )
 
-                    retrieval_result = retrieve_and_persist_external_judgment(
-                        db,
-                        external_case_id,
-                    )
-
-                    if retrieval_result.get("success"):
-                        external_full_text_retrieved += 1
-                    else:
-                        external_full_text_retrieval_failures += 1
+                    db.add(JudgmentAnalysis(
+                        judgment_id=judgment.id,
+                        research_run_id=run.id,
+                        legal_issue_id=issue.id,
+                        summary=analysis.get("summary"),
+                        legal_issues=analysis.get("legal_issues"),
+                        parties_arguments=analysis.get("parties_arguments"),
+                        court_reasoning=analysis.get("court_reasoning"),
+                        holding=analysis.get("holding"),
+                        legal_principles=analysis.get("legal_principles"),
+                        relevant_paragraphs=analysis.get("relevant_paragraphs"),
+                        analysis_status="completed",
+                    ))
+                    db.commit()
+                    saved_judgment_analyses += 1
+                    external_judgment_analyses += 1
 
                 except Exception as exc:
-                    external_full_text_retrieval_failures += 1
+                    db.rollback()
                     retrieval_warnings.append(
-                        f"External full-text retrieval failed for "
-                        f"{external_case_id}: {str(exc)[:200]}"
+                        f"External judgment analysis failed for judgment "
+                        f"{judgment_id}: {str(exc)[:300]}"
                     )
 
             # Persist external case-law references as unverified sources.
@@ -600,6 +685,7 @@ def execute_legal_research(research_run_id: int) -> None:
         config["external_full_text_retrieved"] = external_full_text_retrieved
         config["external_full_text_retrieval_failures"] = external_full_text_retrieval_failures
         config["saved_judgment_analyses"] = saved_judgment_analyses
+        config["external_judgment_analyses"] = external_judgment_analyses
         config["generated_queries"] = len(legislation_groups)
         config["legislation_queries"] = len(legislation_groups)
         config["retrieval_warnings"] = retrieval_warnings

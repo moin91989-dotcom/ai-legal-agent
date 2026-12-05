@@ -388,6 +388,19 @@ def test_executor_saves_local_judgment_analysis(monkeypatch):
         assert external_saved.verification_status == "unverified"
         assert external_saved.source_name == "Pakistan Case Law MCP"
 
+        external_analysis = (
+            db.query(JudgmentAnalysis)
+            .filter_by(
+                judgment_id=external_saved.id,
+                research_run_id=ids["run_id"],
+                legal_issue_id=ids["issue_id"],
+            )
+            .first()
+        )
+        assert external_analysis is not None
+        assert external_analysis.summary == "Fair trial judgment summary."
+        assert external_analysis.analysis_status == "completed"
+
         external_source = (
             db.query(ResearchSource)
             .filter_by(
@@ -415,7 +428,8 @@ def test_executor_saves_local_judgment_analysis(monkeypatch):
         assert config["external_full_text_retrieval_attempts"] == 1
         assert config["external_full_text_retrieved"] == 1
         assert config["external_full_text_retrieval_failures"] == 0
-        assert config["saved_judgment_analyses"] == 1
+        assert config["saved_judgment_analyses"] == 2
+        assert config["external_judgment_analyses"] == 1
         assert config["research_outcome"] == "no_authorities_found"
 
     finally:
@@ -618,5 +632,166 @@ def test_executor_continues_when_external_full_text_retrieval_fails(monkeypatch)
         )
         assert failed_judgment is None
 
+    finally:
+        db.close()
+
+
+def test_external_judgment_is_analyzed_once_per_distinct_issue(monkeypatch):
+    ids = _create_research_records(
+        email="executor_external_multi_issue@example.com"
+    )
+    research_executor.BACKGROUND_SESSION_FACTORY = TestSessionLocal
+
+    db = TestSessionLocal()
+    try:
+        second_issue = LegalIssue(
+            case_id=ids["case_id"],
+            title="Due process",
+            issue_question="Whether due process protections were violated?",
+            description="A separate constitutional issue.",
+            priority=2,
+            confidence=0.9,
+            status="proposed",
+        )
+        db.add(second_issue)
+        db.commit()
+        db.refresh(second_issue)
+        second_issue_id = second_issue.id
+    finally:
+        db.close()
+
+    monkeypatch.setattr(
+        research_executor,
+        "build_judgment_search_queries",
+        lambda issues: [
+            {
+                "issue_index": 0,
+                "query_text": "fair trial",
+                "query_type": "judgment",
+            },
+            {
+                "issue_index": 1,
+                "query_text": "due process",
+                "query_type": "judgment",
+            },
+        ],
+    )
+    monkeypatch.setattr(
+        research_executor,
+        "search_pakistan_code",
+        lambda *args, **kwargs: [],
+    )
+    monkeypatch.setattr(
+        research_executor,
+        "search_local_judgments",
+        lambda *args, **kwargs: [],
+    )
+
+    mcp_calls = []
+
+    def fake_get_case(case_id, section="full"):
+        mcp_calls.append((case_id, section))
+        return {
+            "id": case_id,
+            "title": "Shared External Constitutional Case",
+            "citation": "2023 SCMR 789",
+            "court": "Supreme Court of Pakistan",
+            "judges": ["Test Judge"],
+            "year": 2023,
+            "case_no": "Civil Petition 200 of 2023",
+            "date": "2023-02-15",
+            "url": "https://pakistancaselaw.com/case/187475",
+            "author": "Test Author",
+            "headnote": {"summary": "Test summary"},
+            "body_chars_total": 600,
+            "body_truncated": False,
+            "body_text": "Complete external judgment text for analysis. " * 15,
+        }
+
+    monkeypatch.setattr(
+        "services.legal_research.external_judgment_retrieval.get_case",
+        fake_get_case,
+    )
+    monkeypatch.setattr(
+        research_executor,
+        "search_external_judgments",
+        lambda *args, **kwargs: [{
+            "external_case_id": 187475,
+            "title": "Shared External Constitutional Case",
+            "citation": "2023 SCMR 789",
+            "court": "Supreme Court of Pakistan",
+            "year": 2023,
+            "source_url": "https://example.com/judgments/shared-187475",
+            "snippet": "Shared external case result",
+            "provider": "pakistan_case_law_mcp",
+            "is_external_reference": True,
+        }],
+    )
+
+    analysis_calls = []
+
+    def fake_analyze_judgment(**kwargs):
+        analysis_calls.append(kwargs)
+        return {
+            "summary": "External judgment analysis.",
+            "legal_issues": "Constitutional protections.",
+            "parties_arguments": "Arguments recorded.",
+            "court_reasoning": "Court reasoning recorded.",
+            "holding": "Holding recorded.",
+            "legal_principles": "Due process principles.",
+            "relevant_paragraphs": "Paragraph 15.",
+        }
+
+    monkeypatch.setattr(
+        research_executor,
+        "analyze_judgment",
+        fake_analyze_judgment,
+    )
+
+    research_executor.execute_legal_research(ids["run_id"])
+
+    db = TestSessionLocal()
+    try:
+        external_judgment = (
+            db.query(Judgment)
+            .filter_by(title="Shared External Constitutional Case")
+            .first()
+        )
+        assert external_judgment is not None
+
+        analyses = (
+            db.query(JudgmentAnalysis)
+            .filter_by(
+                judgment_id=external_judgment.id,
+                research_run_id=ids["run_id"],
+            )
+            .all()
+        )
+
+        assert len(analyses) == 2
+        assert {item.legal_issue_id for item in analyses} == {
+            ids["issue_id"],
+            second_issue_id,
+        }
+        assert all(
+            item.analysis_status == "completed"
+            for item in analyses
+        )
+        assert len(mcp_calls) == 1
+        assert mcp_calls == [(187475, "full")]
+        assert len(analysis_calls) == 2
+
+        run = (
+            db.query(ResearchRun)
+            .filter_by(id=ids["run_id"])
+            .first()
+        )
+        config = json.loads(run.research_config)
+
+        assert run.status == "completed"
+        assert config["external_full_text_retrieval_attempts"] == 1
+        assert config["external_full_text_retrieved"] == 1
+        assert config["external_judgment_analyses"] == 2
+        assert config["saved_judgment_analyses"] == 2
     finally:
         db.close()
