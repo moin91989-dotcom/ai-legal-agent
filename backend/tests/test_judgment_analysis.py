@@ -44,6 +44,52 @@ def test_analysis_prompts_distinguish_allegations_from_established_facts(monkeyp
         assert "expressly accepts or finds it to be true" in normalized_prompt
 
 
+def test_validate_analysis_rejects_oversized_lists():
+    data = {
+        "summary": "Judgment summary.",
+        "legal_issues": ["Issue"] * 31,
+        "parties_arguments": [],
+        "court_reasoning": "",
+        "holding": "",
+        "legal_principles": [],
+        "relevant_paragraphs": [],
+    }
+
+    with pytest.raises(CaseAnalysisError, match="Too many items"):
+        judgment_analysis._validate_analysis(data)
+
+
+def test_validate_analysis_rejects_non_string_list_items():
+    data = {
+        "summary": "Judgment summary.",
+        "legal_issues": ["Valid issue", 123],
+        "parties_arguments": [],
+        "court_reasoning": "",
+        "holding": "",
+        "legal_principles": [],
+        "relevant_paragraphs": [],
+    }
+
+    with pytest.raises(CaseAnalysisError, match="Invalid list item"):
+        judgment_analysis._validate_analysis(data)
+
+
+def test_validate_analysis_normalizes_valid_list_items():
+    data = {
+        "summary": "Judgment summary.",
+        "legal_issues": ["  Maintainability  "],
+        "parties_arguments": [],
+        "court_reasoning": "",
+        "holding": "",
+        "legal_principles": [],
+        "relevant_paragraphs": [],
+    }
+
+    result = judgment_analysis._validate_analysis(data)
+
+    assert result["legal_issues"] == '["Maintainability"]'
+
+
 def test_analyze_judgment_returns_structured_analysis(monkeypatch):
     expected = {
         "summary": "The court dismissed the petition.",

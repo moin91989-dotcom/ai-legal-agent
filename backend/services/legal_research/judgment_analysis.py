@@ -67,7 +67,20 @@ def _validate_analysis(data: dict[str, Any], require_summary: bool = True) -> di
 
         elif isinstance(value, list):
             if len(value) > MAX_LIST_ITEMS:
-                value = value[:MAX_LIST_ITEMS]
+                raise CaseAnalysisError(
+                    f"Too many items in analysis field: {field} "
+                    f"(maximum {MAX_LIST_ITEMS})."
+                )
+
+            if any(
+                not isinstance(item, str) or not item.strip()
+                for item in value
+            ):
+                raise CaseAnalysisError(
+                    f"Invalid list item in analysis field: {field}"
+                )
+
+            value = [item.strip() for item in value]
 
             result[field] = json.dumps(
                 value,
