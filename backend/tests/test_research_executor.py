@@ -795,3 +795,169 @@ def test_external_judgment_is_analyzed_once_per_distinct_issue(monkeypatch):
         assert config["saved_judgment_analyses"] == 2
     finally:
         db.close()
+
+
+def test_executor_recovers_precedent_from_existing_local_analysis(monkeypatch):
+    from models.precedent import Precedent
+    from services.legal_research import precedent_persistence
+
+    ids = _create_research_records(
+        email="executor_precedent_recovery@example.com"
+    )
+    research_executor.BACKGROUND_SESSION_FACTORY = TestSessionLocal
+
+    db = TestSessionLocal()
+    try:
+        judgment = Judgment(
+            title="Existing Analysis Recovery Judgment",
+            citation="2024 SCMR 999",
+            court="Supreme Court of Pakistan",
+            judgment_text=(
+                "The constitutional right to fair trial and due process "
+                "must be protected by courts. " * 20
+            ),
+            verification_status="unverified",
+        )
+        db.add(judgment)
+        db.commit()
+        db.refresh(judgment)
+        judgment_id = judgment.id
+    finally:
+        db.close()
+
+    monkeypatch.setattr(
+        research_executor,
+        "build_judgment_search_queries",
+        lambda issues: [{
+            "issue_index": 0,
+            "query_text": "fair trial recovery test",
+            "query_type": "judgment",
+        }],
+    )
+    monkeypatch.setattr(
+        research_executor,
+        "search_pakistan_code",
+        lambda *args, **kwargs: [],
+    )
+    monkeypatch.setattr(
+        research_executor,
+        "search_local_judgments",
+        lambda db, query, limit=20: [{
+            "judgment_id": judgment_id,
+            "title": "Existing Analysis Recovery Judgment",
+            "has_full_text": True,
+            "relevance_score": 0.9,
+            "provider": "local_judgments",
+        }],
+    )
+    monkeypatch.setattr(
+        research_executor,
+        "search_external_judgments",
+        lambda *args, **kwargs: [],
+    )
+
+    analysis_calls = []
+
+    def fake_analyze_judgment(**kwargs):
+        analysis_calls.append(kwargs)
+        return {
+            "summary": "The judgment considers constitutional fair trial protections.",
+            "legal_issues": "Fair trial and due process.",
+            "parties_arguments": "The parties presented their respective arguments.",
+            "court_reasoning": "The court examined constitutional safeguards.",
+            "holding": "Fair trial protections must be respected by courts.",
+            "legal_principles": "Due process is constitutionally protected.",
+            "relevant_paragraphs": "Paragraph 12.",
+        }
+
+    monkeypatch.setattr(
+        research_executor,
+        "analyze_judgment",
+        fake_analyze_judgment,
+    )
+    monkeypatch.setattr(
+        precedent_persistence,
+        "classify_precedent",
+        lambda **kwargs: {
+            "classification": "supporting",
+            "reasoning": (
+                "The prior judgment supports the supplied fair trial issue "
+                "through its stated constitutional holding."
+            ),
+            "fact_similarity": 75.0,
+            "issue_similarity": 90.0,
+            "confidence": 0.85,
+        },
+    )
+
+    research_executor.execute_legal_research(ids["run_id"])
+
+    db = TestSessionLocal()
+    try:
+        analysis = (
+            db.query(JudgmentAnalysis)
+            .filter_by(
+                judgment_id=judgment_id,
+                research_run_id=ids["run_id"],
+                legal_issue_id=ids["issue_id"],
+            )
+            .first()
+        )
+        assert analysis is not None
+        assert analysis.analysis_status == "completed"
+
+        first_precedent = (
+            db.query(Precedent)
+            .filter_by(
+                case_id=ids["case_id"],
+                legal_issue_id=ids["issue_id"],
+                judgment_id=judgment_id,
+            )
+            .first()
+        )
+        assert first_precedent is not None
+
+        db.delete(first_precedent)
+        db.commit()
+    finally:
+        db.close()
+
+    assert len(analysis_calls) == 1
+
+    research_executor.execute_legal_research(ids["run_id"])
+
+    db = TestSessionLocal()
+    try:
+        recovered_precedent = (
+            db.query(Precedent)
+            .filter_by(
+                case_id=ids["case_id"],
+                legal_issue_id=ids["issue_id"],
+                judgment_id=judgment_id,
+            )
+            .first()
+        )
+        analyses = (
+            db.query(JudgmentAnalysis)
+            .filter_by(
+                judgment_id=judgment_id,
+                research_run_id=ids["run_id"],
+                legal_issue_id=ids["issue_id"],
+            )
+            .all()
+        )
+        run = (
+            db.query(ResearchRun)
+            .filter_by(id=ids["run_id"])
+            .first()
+        )
+
+        assert recovered_precedent is not None
+        assert recovered_precedent.classification == "supporting"
+        assert recovered_precedent.lawyer_review_status == "pending"
+        assert len(analyses) == 1
+        assert len(analysis_calls) == 1
+        assert run.status == "completed"
+        assert json.loads(run.research_config)["saved_precedents"] == 1
+    finally:
+        db.close()

@@ -9,6 +9,7 @@ from database import SessionLocal as DefaultSessionLocal
 BACKGROUND_SESSION_FACTORY = DefaultSessionLocal
 
 from models.case import Case
+from models.case_claim import CaseClaim
 from models.legal_issue import LegalIssue
 from models.legal_authority import LegalAuthority
 from models.research_query import ResearchQuery
@@ -40,6 +41,64 @@ from services.legal_research.judgment_retrieval import (
 from services.legal_research.judgment_analysis import (
     analyze_judgment,
 )
+
+
+from services.legal_research.precedent_persistence import (
+    classify_and_persist_precedent,
+)
+
+
+def _persist_precedent_safely(
+    db,
+    case_id,
+    issue,
+    judgment,
+    case_context,
+    analysis,
+    retrieval_warnings,
+):
+    try:
+        result = classify_and_persist_precedent(
+            db=db,
+            case_id=case_id,
+            legal_issue_id=issue.id,
+            judgment_id=judgment.id,
+            case_context=case_context,
+            issue_context={
+                "title": issue.title or "",
+                "issue_question": issue.issue_question or "",
+                "description": issue.description or "",
+                "category": issue.category or "",
+                "priority": issue.priority or "",
+                "confidence": issue.confidence,
+            },
+            judgment_metadata={
+                "title": judgment.title or "",
+                "citation": judgment.citation or "",
+                "court": judgment.court or "",
+                "case_number": judgment.case_number or "",
+                "bench": judgment.bench or "",
+                "judges": judgment.judges or "",
+                "decision_date": (
+                    judgment.decision_date.isoformat()
+                    if judgment.decision_date
+                    else None
+                ),
+                "source_url": judgment.source_url or "",
+                "source_name": judgment.source_name or "",
+                "verification_status": judgment.verification_status or "unverified",
+            },
+            judgment_analysis=analysis,
+        )
+        return bool(result.get("created"))
+
+    except Exception as exc:
+        db.rollback()
+        retrieval_warnings.append(
+            f"Precedent classification failed for judgment "
+            f"{judgment.id}, issue {issue.id}: {str(exc)[:300]}"
+        )
+        return False
 
 
 def _extract_article_numbers(description: str) -> list[str]:
@@ -120,6 +179,31 @@ def execute_legal_research(research_run_id: int) -> None:
             }
             for issue in issues
         ]
+
+        case_claims = (
+            db.query(CaseClaim)
+            .filter(CaseClaim.case_id == run.case_id)
+            .order_by(CaseClaim.id.asc())
+            .limit(20)
+            .all()
+        )
+
+        precedent_case_context = {
+            "case_name": case.case_name or "",
+            "case_number": case.case_number or "",
+            "case_type": case.case_type or "",
+            "description": (case.description or "")[:4000],
+            "claims": [
+                {
+                    "claim_type": claim.claim_type or "unspecified",
+                    "claim_text": (claim.claim_text or "")[:600],
+                    "raised_by_party_id": claim.raised_by_party_id,
+                    "source_snippet": (claim.source_snippet or "")[:300],
+                    "extraction_confidence": claim.extraction_confidence,
+                }
+                for claim in case_claims
+            ],
+        }
 
         run.current_stage = "identifying_legislation_references"
         run.progress = 10
@@ -326,6 +410,7 @@ def execute_legal_research(research_run_id: int) -> None:
         external_full_text_retrieved = 0
         external_full_text_retrieval_failures = 0
         saved_judgment_analyses = 0
+        saved_precedents = 0
 
         run.current_stage = "building_judgment_queries"
         run.progress = 92
@@ -418,6 +503,28 @@ def execute_legal_research(research_run_id: int) -> None:
                 )
 
                 if existing_analysis:
+                    if existing_analysis.analysis_status == "completed":
+                        existing_analysis_data = {
+                            "summary": existing_analysis.summary or "",
+                            "legal_issues": existing_analysis.legal_issues or "",
+                            "parties_arguments": existing_analysis.parties_arguments or "",
+                            "court_reasoning": existing_analysis.court_reasoning or "",
+                            "holding": existing_analysis.holding or "",
+                            "legal_principles": existing_analysis.legal_principles or "",
+                            "relevant_paragraphs": existing_analysis.relevant_paragraphs or "",
+                        }
+
+                        if _persist_precedent_safely(
+                            db=db,
+                            case_id=run.case_id,
+                            issue=issue,
+                            judgment=judgment,
+                            case_context=precedent_case_context,
+                            analysis=existing_analysis_data,
+                            retrieval_warnings=retrieval_warnings,
+                        ):
+                            saved_precedents += 1
+
                     continue
 
                 try:
@@ -443,6 +550,17 @@ def execute_legal_research(research_run_id: int) -> None:
                     ))
                     db.commit()
                     saved_judgment_analyses += 1
+
+                    if _persist_precedent_safely(
+                        db=db,
+                        case_id=run.case_id,
+                        issue=issue,
+                        judgment=judgment,
+                        case_context=precedent_case_context,
+                        analysis=analysis,
+                        retrieval_warnings=retrieval_warnings,
+                    ):
+                        saved_precedents += 1
 
                 except Exception as exc:
                     db.rollback()
@@ -556,6 +674,28 @@ def execute_legal_research(research_run_id: int) -> None:
                 )
 
                 if existing_analysis:
+                    if existing_analysis.analysis_status == "completed":
+                        existing_analysis_data = {
+                            "summary": existing_analysis.summary or "",
+                            "legal_issues": existing_analysis.legal_issues or "",
+                            "parties_arguments": existing_analysis.parties_arguments or "",
+                            "court_reasoning": existing_analysis.court_reasoning or "",
+                            "holding": existing_analysis.holding or "",
+                            "legal_principles": existing_analysis.legal_principles or "",
+                            "relevant_paragraphs": existing_analysis.relevant_paragraphs or "",
+                        }
+
+                        if _persist_precedent_safely(
+                            db=db,
+                            case_id=run.case_id,
+                            issue=issue,
+                            judgment=judgment,
+                            case_context=precedent_case_context,
+                            analysis=existing_analysis_data,
+                            retrieval_warnings=retrieval_warnings,
+                        ):
+                            saved_precedents += 1
+
                     continue
 
                 try:
@@ -582,6 +722,17 @@ def execute_legal_research(research_run_id: int) -> None:
                     db.commit()
                     saved_judgment_analyses += 1
                     external_judgment_analyses += 1
+
+                    if _persist_precedent_safely(
+                        db=db,
+                        case_id=run.case_id,
+                        issue=issue,
+                        judgment=judgment,
+                        case_context=precedent_case_context,
+                        analysis=analysis,
+                        retrieval_warnings=retrieval_warnings,
+                    ):
+                        saved_precedents += 1
 
                 except Exception as exc:
                     db.rollback()
@@ -685,6 +836,7 @@ def execute_legal_research(research_run_id: int) -> None:
         config["external_full_text_retrieved"] = external_full_text_retrieved
         config["external_full_text_retrieval_failures"] = external_full_text_retrieval_failures
         config["saved_judgment_analyses"] = saved_judgment_analyses
+        config["saved_precedents"] = saved_precedents
         config["external_judgment_analyses"] = external_judgment_analyses
         config["generated_queries"] = len(legislation_groups)
         config["legislation_queries"] = len(legislation_groups)

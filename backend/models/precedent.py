@@ -7,7 +7,8 @@ from sqlalchemy import (
     Float,
     DateTime,
     ForeignKey,
-    func
+    func,
+    UniqueConstraint
 )
 
 from database import Base
@@ -15,6 +16,15 @@ from database import Base
 
 class Precedent(Base):
     __tablename__ = "precedents"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "case_id",
+            "legal_issue_id",
+            "judgment_id",
+            name="uq_precedents_case_issue_judgment"
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
 
