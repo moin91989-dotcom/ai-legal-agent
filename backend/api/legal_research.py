@@ -123,6 +123,46 @@ def get_legal_research_status(
     return research_run
 
 
+@router.get(
+    "/cases/{case_id}/legal-research/latest",
+    response_model=LegalResearchStatusResponse,
+)
+def get_latest_legal_research(
+    case_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    case = (
+        db.query(Case)
+        .filter(
+            Case.id == case_id,
+            Case.user_id == current_user.id,
+            Case.is_deleted.is_(False),
+        )
+        .first()
+    )
+
+    if not case:
+        raise HTTPException(status_code=404, detail="Case not found")
+
+    research_run = (
+        db.query(ResearchRun)
+        .filter(
+            ResearchRun.case_id == case_id,
+            ResearchRun.user_id == current_user.id,
+        )
+        .order_by(ResearchRun.created_at.desc(), ResearchRun.id.desc())
+        .first()
+    )
+
+    if not research_run:
+        raise HTTPException(
+            status_code=404,
+            detail="No research run found for this case",
+        )
+
+    return research_run
+
 
 @router.get(
     "/judgments/search",

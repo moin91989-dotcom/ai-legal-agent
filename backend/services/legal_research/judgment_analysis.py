@@ -9,8 +9,67 @@ from services.case_analysis import (
 
 
 MAX_JUDGMENT_CHARS = 500000
-CHUNK_SIZE = 20000
+CHUNK_SIZE = 16000
+JUDGMENT_COMPLETION_TOKENS = 1000
+JUDGMENT_MERGE_COMPLETION_TOKENS = 1200
 MAX_LIST_ITEMS = 30
+
+
+JSON_REPAIR_MAX_CHARS = 6000
+
+
+def _request_json_analysis(
+    prompt: str,
+    max_completion_tokens: int,
+    failure_message: str,
+) -> dict:
+    """Request JSON once, then make one compact repair attempt if parsing fails."""
+    response = _call_groq(
+        prompt,
+        max_completion_tokens=max_completion_tokens,
+    )
+
+    try:
+        parsed = _extract_json(response)
+        if isinstance(parsed, dict):
+            return parsed
+        raise ValueError("AI response was not a JSON object.")
+    except Exception:
+        pass
+
+    invalid_output = str(response)[-JSON_REPAIR_MAX_CHARS:]
+
+    repair_prompt = f"""
+Repair the following AI response into ONE valid JSON object.
+Do not perform new research or add facts.
+Preserve only information already present in the response.
+Use empty strings or empty arrays for missing fields.
+Return ONLY valid JSON. No Markdown or explanation.
+
+Required exact keys:
+summary, legal_issues, parties_arguments, court_reasoning,
+holding, legal_principles, relevant_paragraphs.
+
+INVALID RESPONSE TO REPAIR:
+{invalid_output}
+"""
+
+    # One compact retry; do not resend the full judgment.
+    retry_response = _call_groq(
+        repair_prompt,
+        max_completion_tokens=max_completion_tokens,
+    )
+
+    try:
+        parsed = _extract_json(retry_response)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+
+    raise CaseAnalysisError(
+        f"{failure_message} after one JSON repair attempt."
+    )
 
 def _split_judgment_into_chunks(
     judgment_text: str,
@@ -174,14 +233,11 @@ JUDGMENT TEXT:
 """
 
     try:
-        response = _call_groq(prompt)
-        parsed = _extract_json(response)
-
-        if not isinstance(parsed, dict):
-            raise CaseAnalysisError(
-                "AI returned an invalid judgment analysis object."
-            )
-
+        parsed = _request_json_analysis(
+            prompt,
+            max_completion_tokens=JUDGMENT_COMPLETION_TOKENS,
+            failure_message="AI returned an invalid judgment analysis object",
+        )
         return _validate_analysis(parsed, require_summary=False)
 
     except CaseAnalysisError:
@@ -282,12 +338,11 @@ CHUNK ANALYSES:
 """
 
     try:
-        response = _call_groq(merge_prompt)
-        parsed = _extract_json(response)
-
-        if not isinstance(parsed, dict):
-            raise CaseAnalysisError("AI returned an invalid consolidated analysis.")
-
+        parsed = _request_json_analysis(
+            merge_prompt,
+            max_completion_tokens=JUDGMENT_MERGE_COMPLETION_TOKENS,
+            failure_message="AI returned an invalid consolidated analysis",
+        )
         return _validate_analysis(parsed)
 
     except CaseAnalysisError:

@@ -48,6 +48,24 @@ from services.legal_research.precedent_persistence import (
 )
 
 
+
+def _refresh_existing_authority_if_unverified(
+    db,
+    authority,
+    provision_text,
+    provision_title,
+):
+    """Refresh stale official extraction without overwriting lawyer review."""
+    if authority.verification_status != "unverified":
+        return False
+
+    authority.provision_text = provision_text
+    authority.provision_title = provision_title
+    db.add(authority)
+    db.commit()
+    return True
+
+
 def _persist_precedent_safely(
     db,
     case_id,
@@ -359,6 +377,13 @@ def execute_legal_research(research_run_id: int) -> None:
                         )
                         continue
 
+                    provision_title = (
+                        f"{provision_type.title()} {base_number} "
+                        f"(subsection {subsection})"
+                        if subsection
+                        else None
+                    )
+
                     existing = (
                         db.query(LegalAuthority)
                         .filter(
@@ -372,14 +397,13 @@ def execute_legal_research(research_run_id: int) -> None:
                     )
 
                     if existing:
+                        _refresh_existing_authority_if_unverified(
+                            db=db,
+                            authority=existing,
+                            provision_text=provision["provision_text"],
+                            provision_title=provision_title,
+                        )
                         continue
-
-                    provision_title = (
-                        f"{provision_type.title()} {base_number} "
-                        f"(subsection {subsection})"
-                        if subsection
-                        else None
-                    )
 
                     authority = LegalAuthority(
                         case_id=run.case_id,
@@ -406,6 +430,7 @@ def execute_legal_research(research_run_id: int) -> None:
         attempted_external_case_ids = set()
         external_judgment_ids = {}
         external_judgment_analyses = 0
+        external_judgment_analysis_attempts = 0
         external_full_text_retrieval_attempts = 0
         external_full_text_retrieved = 0
         external_full_text_retrieval_failures = 0
@@ -585,6 +610,9 @@ def execute_legal_research(research_run_id: int) -> None:
 
             # Retrieve and analyze a controlled number of unique external judgments.
             for external_result in external_results:
+                # Enforce a hard per-run cap on external judgment analyses.
+                if external_judgment_analysis_attempts >= 4:
+                    break
                 if not isinstance(external_result, dict):
                     continue
 
@@ -697,6 +725,8 @@ def execute_legal_research(research_run_id: int) -> None:
                             saved_precedents += 1
 
                     continue
+
+                external_judgment_analysis_attempts += 1
 
                 try:
                     analysis = analyze_judgment(

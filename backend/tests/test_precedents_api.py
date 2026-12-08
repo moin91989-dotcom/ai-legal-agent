@@ -142,3 +142,79 @@ def test_other_users_cannot_create_or_list_precedents():
         headers=headers,
     )
     assert listed.status_code == 404
+
+
+def test_reject_precedent_review():
+    user_id, token = _user()
+    case_id, issue_id, judgment_id = _records(user_id)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    created = client.post(
+        "/precedents/",
+        json=_payload(case_id, issue_id, judgment_id),
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    precedent_id = created.json()["id"]
+
+    response = client.patch(
+        f"/precedents/{precedent_id}/review",
+        json={
+            "lawyer_review_status": "rejected",
+            "lawyer_notes": "Not relevant to the legal issue.",
+        },
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["lawyer_review_status"] == "rejected"
+
+
+def test_correct_precedent_classification():
+    user_id, token = _user()
+    case_id, issue_id, judgment_id = _records(user_id)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    created = client.post(
+        "/precedents/",
+        json=_payload(case_id, issue_id, judgment_id),
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    precedent_id = created.json()["id"]
+
+    response = client.patch(
+        f"/precedents/{precedent_id}/review",
+        json={
+            "lawyer_review_status": "corrected",
+            "classification": "adverse",
+            "lawyer_notes": "Lawyer corrected the classification.",
+        },
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["lawyer_review_status"] == "corrected"
+    assert response.json()["classification"] == "adverse"
+
+
+def test_invalid_precedent_review_status_is_rejected():
+    user_id, token = _user()
+    case_id, issue_id, judgment_id = _records(user_id)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    created = client.post(
+        "/precedents/",
+        json=_payload(case_id, issue_id, judgment_id),
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    precedent_id = created.json()["id"]
+
+    response = client.patch(
+        f"/precedents/{precedent_id}/review",
+        json={"lawyer_review_status": "invalid"},
+        headers=headers,
+    )
+
+    assert response.status_code == 422

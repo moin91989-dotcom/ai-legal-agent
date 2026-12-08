@@ -703,3 +703,80 @@ def test_research_report_includes_only_current_run_judgment_analyses():
     assert analysis["summary"] == "Analysis belonging to this research run."
     assert analysis["analysis_status"] == "completed"
     assert analysis["legal_issue_id"] is None
+
+def test_get_latest_research_run_returns_most_recent_run():
+    user_id, token = _register_and_login()
+    case_id = _create_case(token)
+
+    first_run_id = _create_report_run(user_id, case_id)
+    latest_run_id = _create_report_run(user_id, case_id)
+
+    response = client.get(
+        f"/cases/{case_id}/legal-research/latest",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["id"] == latest_run_id
+    assert response.json()["id"] != first_run_id
+    assert response.json()["case_id"] == case_id
+
+
+def test_get_latest_research_run_without_auth_is_rejected():
+    user_id, token = _register_and_login()
+    case_id = _create_case(token)
+    _create_report_run(user_id, case_id)
+
+    response = client.get(
+        f"/cases/{case_id}/legal-research/latest"
+    )
+
+    assert response.status_code == 401
+
+
+def test_get_latest_research_run_without_existing_run_returns_404():
+    _, token = _register_and_login()
+    case_id = _create_case(token)
+
+    response = client.get(
+        f"/cases/{case_id}/legal-research/latest",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 404
+
+
+def test_multiple_research_runs_for_same_case_are_allowed():
+    user_id, token = _register_and_login()
+    case_id = _create_case(token)
+
+    first_response = _start_research(token, case_id)
+    second_response = _start_research(token, case_id)
+
+    assert first_response.status_code == 201, first_response.text
+    assert second_response.status_code == 201, second_response.text
+
+    first_run_id = first_response.json()["id"]
+    second_run_id = second_response.json()["id"]
+
+    assert first_run_id != second_run_id
+
+    db = TestSessionLocal()
+    try:
+        runs = (
+            db.query(ResearchRun)
+            .filter(
+                ResearchRun.case_id == case_id,
+                ResearchRun.user_id == user_id,
+                ResearchRun.id.in_([first_run_id, second_run_id]),
+            )
+            .all()
+        )
+
+        assert len(runs) == 2
+        assert {run.id for run in runs} == {
+            first_run_id,
+            second_run_id,
+        }
+    finally:
+        db.close()

@@ -144,3 +144,35 @@ def test_rejects_boolean_issue_index():
     result = builder._validate_judgment_queries(response, 1)
 
     assert result == []
+
+def test_accepts_query_at_maximum_length():
+    response = {
+        "queries": [
+            {
+                "issue_index": 0,
+                "query_text": "A" * builder.MAX_QUERY_LENGTH,
+                "query_type": "judgment",
+            }
+        ]
+    }
+
+    result = builder._validate_judgment_queries(response, 1)
+
+    assert len(result) == 1
+    assert len(result[0]["query_text"]) == builder.MAX_QUERY_LENGTH
+
+
+def test_rejects_query_above_maximum_length():
+    response = {
+        "queries": [
+            {
+                "issue_index": 0,
+                "query_text": "A" * (builder.MAX_QUERY_LENGTH + 1),
+                "query_type": "judgment",
+            }
+        ]
+    }
+
+    result = builder._validate_judgment_queries(response, 1)
+
+    assert result == []

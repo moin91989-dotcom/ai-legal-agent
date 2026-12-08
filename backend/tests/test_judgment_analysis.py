@@ -19,7 +19,7 @@ def test_analysis_prompts_distinguish_allegations_from_established_facts(monkeyp
         "relevant_paragraphs": [],
     }
 
-    def fake_groq(prompt):
+    def fake_groq(prompt, **kwargs):
         prompts.append(prompt)
         return json.dumps(response)
 
@@ -104,7 +104,7 @@ def test_analyze_judgment_returns_structured_analysis(monkeypatch):
     monkeypatch.setattr(
         judgment_analysis,
         "_call_groq",
-        lambda prompt: json.dumps(expected),
+        lambda prompt, **kwargs: json.dumps(expected),
     )
 
     result = judgment_analysis.analyze_judgment(
@@ -160,7 +160,7 @@ def test_analyze_judgment_rejects_missing_summary(monkeypatch):
     monkeypatch.setattr(
         judgment_analysis,
         "_call_groq",
-        lambda prompt: json.dumps(response),
+        lambda prompt, **kwargs: json.dumps(response),
     )
 
     with pytest.raises(CaseAnalysisError):
@@ -171,7 +171,7 @@ def test_analyze_judgment_rejects_missing_summary(monkeypatch):
 
 
 def test_analyze_judgment_handles_ai_failure(monkeypatch):
-    def fail_call(prompt):
+    def fail_call(prompt, **kwargs):
         raise RuntimeError("AI service unavailable")
 
     monkeypatch.setattr(
@@ -217,7 +217,7 @@ def test_split_judgment_preserves_all_text():
 def test_long_judgment_analyzes_chunks_and_consolidates(monkeypatch):
     calls = []
 
-    def fake_groq(prompt):
+    def fake_groq(prompt, **kwargs):
         calls.append(prompt)
         return json.dumps({
             "summary": "Chunk or consolidated summary.",
@@ -251,7 +251,7 @@ def test_long_judgment_analyzes_chunks_and_consolidates(monkeypatch):
 def test_long_judgment_stops_if_chunk_analysis_fails(monkeypatch):
     calls = []
 
-    def fake_groq(prompt):
+    def fake_groq(prompt, **kwargs):
         calls.append(prompt)
         if len(calls) == 2:
             raise CaseAnalysisError("Simulated chunk failure")
@@ -274,3 +274,27 @@ def test_long_judgment_stops_if_chunk_analysis_fails(monkeypatch):
             judgment_text=original,
             court="Sindh High Court",
         )
+
+def test_analyze_judgment_accepts_exact_maximum_size(monkeypatch):
+    response = {
+        "summary": "Maximum-size judgment summary.",
+        "legal_issues": [],
+        "parties_arguments": [],
+        "court_reasoning": "",
+        "holding": "",
+        "legal_principles": [],
+        "relevant_paragraphs": [],
+    }
+
+    monkeypatch.setattr(
+        judgment_analysis,
+        "_call_groq",
+        lambda prompt, **kwargs: json.dumps(response),
+    )
+
+    result = judgment_analysis.analyze_judgment(
+        judgment_text="A" * judgment_analysis.MAX_JUDGMENT_CHARS,
+        court="Supreme Court of Pakistan",
+    )
+
+    assert result["summary"] == "Maximum-size judgment summary."

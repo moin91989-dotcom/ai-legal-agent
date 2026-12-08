@@ -114,13 +114,42 @@ type ResearchSource = {
   verification_notes: string | null;
 };
 
+type JudgmentItem = {
+  id: number;
+  title: string | null;
+  citation: string | null;
+  case_number: string | null;
+  court: string | null;
+  bench: string | null;
+  judges: string[] | null;
+  decision_date: string | null;
+  source_url: string | null;
+  source_name: string | null;
+  verification_status: string | null;
+  retrieval_status: string | null;
+};
+
+type PrecedentItem = {
+  id: number;
+  legal_issue_id: number | null;
+  judgment_id: number;
+  classification: "supporting" | "adverse" | "distinguishable";
+  reasoning: string | null;
+  fact_similarity: number | null;
+  issue_similarity: number | null;
+  authority_level: string | null;
+  confidence: number | null;
+  lawyer_review_status: "pending" | "approved" | "rejected" | "corrected";
+  lawyer_notes: string | null;
+};
+
 type ResearchReport = {
   research_run: ResearchRun;
   legal_issues: LegalIssue[];
   legal_authorities: LegalAuthority[];
-  judgments: Record<string, unknown>[];
+  judgments: JudgmentItem[];
   judgment_analyses: Record<string, unknown>[];
-  precedents: Record<string, unknown>[];
+  precedents: PrecedentItem[];
   research_sources: ResearchSource[];
   research_queries: Record<string, unknown>[];
   generated_at: string;
@@ -153,6 +182,12 @@ export default function CaseDetailPage() {
   const [researchReport, setResearchReport] = useState<ResearchReport | null>(null);
   const [researchError, setResearchError] = useState("");
   const [researchLoading, setResearchLoading] = useState(false);
+  const [reviewingPrecedentId, setReviewingPrecedentId] =
+    useState<number | null>(null);
+  const [precedentReviewError, setPrecedentReviewError] = useState("");
+  const [precedentReviewMessage, setPrecedentReviewMessage] = useState("");
+  const [precedentReviewNotes, setPrecedentReviewNotes] =
+    useState<Record<number, string>>({});
   const [deletingDocumentId, setDeletingDocumentId] =
     useState<number | null>(null);
 
@@ -458,6 +493,125 @@ export default function CaseDetailPage() {
       );
     }
   };
+
+  const handlePrecedentReview = async (
+    precedentId: number,
+    reviewStatus: PrecedentItem["lawyer_review_status"],
+    lawyerNotes: string,
+    classification?: PrecedentItem["classification"]
+  ) => {
+    if (!localStorage.getItem("access_token")) {
+      setPrecedentReviewError("You are not logged in.");
+      return;
+    }
+
+    setReviewingPrecedentId(precedentId);
+    setPrecedentReviewError("");
+    setPrecedentReviewMessage("");
+
+    try {
+      const response = await apiFetch(
+        `/precedents/${precedentId}/review`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            lawyer_review_status: reviewStatus,
+            lawyer_notes: lawyerNotes || null,
+            ...(classification ? { classification } : {}),
+          }),
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.detail || "Failed to update precedent review.");
+      }
+
+      setResearchReport((current) =>
+        current
+          ? {
+              ...current,
+              precedents: current.precedents.map((precedent) =>
+                precedent.id === precedentId ? data : precedent
+              ),
+            }
+          : current
+      );
+
+      setPrecedentReviewMessage(
+        `Precedent #${precedentId} review saved successfully.`
+      );
+    } catch (err) {
+      setPrecedentReviewError(
+        err instanceof Error
+          ? err.message
+          : "Failed to update precedent review."
+      );
+    } finally {
+      setReviewingPrecedentId(null);
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const restoreLatestResearch = async () => {
+      if (!localStorage.getItem("access_token")) {
+        return;
+      }
+
+      setResearchLoading(true);
+      setResearchError("");
+
+      try {
+        const response = await apiFetch(
+          `/cases/${caseId}/legal-research/latest`,
+          { method: "GET" }
+        );
+
+        if (response.status === 404) {
+          return;
+        }
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(
+            data.detail || "Failed to restore previous legal research."
+          );
+        }
+
+        if (cancelled) {
+          return;
+        }
+
+        setResearchRun(data);
+        await refreshResearch(data.id);
+      } catch (err) {
+        if (!cancelled) {
+          setResearchError(
+            err instanceof Error
+              ? err.message
+              : "Failed to restore previous legal research."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setResearchLoading(false);
+        }
+      }
+    };
+
+    void restoreLatestResearch();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [caseId]);
 
   useEffect(() => {
     if (!researchRun?.id) {
@@ -1192,7 +1346,219 @@ export default function CaseDetailPage() {
                     )}
                   </div>
 
-                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-5">
+                  <div className="rounded-xl border border-indigo-200 bg-white p-5">
+                <div className="mb-4">
+                  <h4 className="font-semibold text-gray-900">
+                    Lawyer Precedent Review
+                  </h4>
+                  <p className="mt-1 text-sm text-gray-600">
+                    Review AI-identified precedents before relying on them in
+                    case preparation.
+                  </p>
+                </div>
+
+                {precedentReviewError && (
+                  <p className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">
+                    {precedentReviewError}
+                  </p>
+                )}
+
+                {precedentReviewMessage && (
+                  <p className="mb-3 rounded-lg bg-green-50 p-3 text-sm text-green-700">
+                    {precedentReviewMessage}
+                  </p>
+                )}
+
+                {!researchReport || researchReport.precedents.length === 0 ? (
+                  <p className="text-sm text-gray-500">
+                    No saved precedents are available for lawyer review.
+                  </p>
+                ) : (
+                  <div className="space-y-4">
+                    {researchReport.precedents.map((precedent) => {
+                      const judgment = researchReport.judgments.find(
+                        (item) => item.id === precedent.judgment_id
+                      );
+                      const issue = researchReport.legal_issues.find(
+                        (item) => item.id === precedent.legal_issue_id
+                      );
+                      const isReviewing =
+                        reviewingPrecedentId === precedent.id;
+
+                      return (
+                        <div
+                          key={precedent.id}
+                          className="rounded-lg border border-gray-200 p-4"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <h5 className="font-semibold text-gray-900">
+                              Precedent #{precedent.id}
+                            </h5>
+                            <span className="rounded-full bg-gray-100 px-3 py-1 text-xs font-medium text-gray-700">
+                              Review: {precedent.lawyer_review_status}
+                            </span>
+                          </div>
+
+                          <div className="mt-3 space-y-2 text-sm text-gray-700">
+                            <p>
+                              <strong>Judgment:</strong>{" "}
+                              {judgment?.title || "Title unavailable"}
+                              {judgment?.citation
+                                ? ` (${judgment.citation})`
+                                : ""}
+                            </p>
+                            <p>
+                              <strong>Court:</strong>{" "}
+                              {judgment?.court || "Not specified"}
+                            </p>
+                            <p>
+                              <strong>Related legal issue:</strong>{" "}
+                              {issue?.title || "Issue information unavailable"}
+                            </p>
+                            <p>
+                              <strong>Classification:</strong>{" "}
+                              {precedent.classification}
+                            </p>
+                            <p>
+                              <strong>Reasoning:</strong>{" "}
+                              {precedent.reasoning || "No reasoning provided"}
+                            </p>
+                            <p>
+                              <strong>Confidence:</strong>{" "}
+                              {precedent.confidence == null
+                                ? "Not available"
+                                : `${(precedent.confidence * 100).toFixed(1)}%`}
+                            </p>
+                            <p>
+                              <strong>Fact similarity:</strong>{" "}
+                              {precedent.fact_similarity == null
+                                ? "Not available"
+                                : `${precedent.fact_similarity}%`}
+                            </p>
+                            <p>
+                              <strong>Issue similarity:</strong>{" "}
+                              {precedent.issue_similarity == null
+                                ? "Not available"
+                                : `${precedent.issue_similarity}%`}
+                            </p>
+                            {judgment?.source_url && (
+                              <a
+                                href={judgment.source_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-block text-blue-700 hover:underline"
+                              >
+                                Open judgment source
+                              </a>
+                            )}
+                          </div>
+
+                          <label
+                            htmlFor={`precedent-notes-${precedent.id}`}
+                            className="mt-4 block text-sm font-medium text-gray-700"
+                          >
+                            Lawyer review notes
+                          </label>
+                          <textarea
+                            id={`precedent-notes-${precedent.id}`}
+                            rows={3}
+                            value={
+                              precedentReviewNotes[precedent.id] ??
+                              precedent.lawyer_notes ??
+                              ""
+                            }
+                            onChange={(event) =>
+                              setPrecedentReviewNotes((current) => ({
+                                ...current,
+                                [precedent.id]: event.target.value,
+                              }))
+                            }
+                            placeholder="Add your review observations..."
+                            className="mt-1 w-full rounded-lg border border-gray-300 p-3 text-sm focus:border-indigo-500 focus:outline-none"
+                          />
+
+                          <div className="mt-3 flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={isReviewing}
+                              onClick={() =>
+                                void handlePrecedentReview(
+                                  precedent.id,
+                                  "approved",
+                                  precedentReviewNotes[precedent.id] ??
+                                    precedent.lawyer_notes ??
+                                    ""
+                                )
+                              }
+                              className="rounded-lg bg-green-600 px-3 py-2 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
+                            >
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isReviewing}
+                              onClick={() =>
+                                void handlePrecedentReview(
+                                  precedent.id,
+                                  "rejected",
+                                  precedentReviewNotes[precedent.id] ??
+                                    precedent.lawyer_notes ??
+                                    ""
+                                )
+                              }
+                              className="rounded-lg bg-red-600 px-3 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                            >
+                              Reject
+                            </button>
+                          </div>
+
+                          <div className="mt-3">
+                            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
+                              Correct classification
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              {(
+                                [
+                                  "supporting",
+                                  "adverse",
+                                  "distinguishable",
+                                ] as const
+                              ).map((classification) => (
+                                <button
+                                  key={classification}
+                                  type="button"
+                                  disabled={isReviewing}
+                                  onClick={() =>
+                                    void handlePrecedentReview(
+                                      precedent.id,
+                                      "corrected",
+                                      precedentReviewNotes[precedent.id] ??
+                                        precedent.lawyer_notes ??
+                                        "",
+                                      classification
+                                    )
+                                  }
+                                  className="rounded-lg border border-indigo-300 px-3 py-2 text-sm text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+                                >
+                                  {classification}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          {isReviewing && (
+                            <p className="mt-3 text-xs text-gray-500">
+                              Saving lawyer review...
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-5">
                     <p className="text-sm font-semibold text-amber-900">
                       AI Analysis Notice
                     </p>

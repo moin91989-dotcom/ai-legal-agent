@@ -87,11 +87,19 @@ def _update_groq_budget(headers: Any) -> None:
         _groq_token_reset_at = time.monotonic() + reset_seconds
 
 
-def _wait_for_groq_budget(prompt: str) -> None:
+def _wait_for_groq_budget(
+    prompt: str,
+    max_completion_tokens: int | None = None,
+) -> None:
     """Wait only when the last provider-reported TPM budget is insufficient."""
     global _groq_remaining_tokens, _groq_token_reset_at
 
-    required = _estimate_prompt_tokens(prompt) + GROQ_MAX_COMPLETION_TOKENS
+    completion_tokens = (
+        GROQ_MAX_COMPLETION_TOKENS
+        if max_completion_tokens is None
+        else max_completion_tokens
+    )
+    required = _estimate_prompt_tokens(prompt) + completion_tokens
 
     if required > GROQ_TPM_LIMIT:
         raise CaseAnalysisError(
@@ -194,12 +202,20 @@ def _get_recent_groq_usage(now: float | None = None) -> tuple[list[dict[str, Any
     return events, total_tokens
 
 
-def _check_groq_daily_budget(prompt: str) -> None:
+def _check_groq_daily_budget(
+    prompt: str,
+    max_completion_tokens: int | None = None,
+) -> None:
     """Block requests whose conservative estimate would exceed the app budget."""
     with _groq_daily_budget_lock:
         events, used_tokens = _get_recent_groq_usage()
+        completion_tokens = (
+            GROQ_MAX_COMPLETION_TOKENS
+            if max_completion_tokens is None
+            else max_completion_tokens
+        )
         estimated_request = (
-            _estimate_prompt_tokens(prompt) + GROQ_MAX_COMPLETION_TOKENS
+            _estimate_prompt_tokens(prompt) + completion_tokens
         )
 
         if used_tokens + estimated_request > GROQ_DAILY_APP_BUDGET:
@@ -311,7 +327,10 @@ CASE DOCUMENTS:
 """.strip()
 
 
-def _call_groq(prompt: str) -> str:
+def _call_groq(
+    prompt: str,
+    max_completion_tokens: int | None = None,
+) -> str:
     """Call Groq using provider-reported token budget and reset headers."""
 
     api_key = os.getenv("GROQ_API_KEY")
@@ -320,13 +339,29 @@ def _call_groq(prompt: str) -> str:
         raise CaseAnalysisError("GROQ_API_KEY is not configured")
 
     client = Groq(api_key=api_key)
+    completion_tokens = (
+        GROQ_MAX_COMPLETION_TOKENS
+        if max_completion_tokens is None
+        else max_completion_tokens
+    )
+    if (
+        isinstance(completion_tokens, bool)
+        or not isinstance(completion_tokens, int)
+        or completion_tokens < 1
+        or completion_tokens >= GROQ_TPM_LIMIT
+    ):
+        raise CaseAnalysisError("Invalid per-request Groq completion-token limit.")
 
     for attempt in range(3):
         try:
             # Serialize calls so both AI stages share one local TPM view.
             with _groq_request_lock:
-                _check_groq_daily_budget(prompt)
-                _wait_for_groq_budget(prompt)
+                if max_completion_tokens is None:
+                    _check_groq_daily_budget(prompt)
+                    _wait_for_groq_budget(prompt)
+                else:
+                    _check_groq_daily_budget(prompt, completion_tokens)
+                    _wait_for_groq_budget(prompt, completion_tokens)
 
                 raw_response = client.chat.completions.with_raw_response.create(
                     model=GROQ_MODEL,
@@ -334,7 +369,7 @@ def _call_groq(prompt: str) -> str:
                     temperature=0,
                     reasoning_effort="low",
                     include_reasoning=False,
-                    max_completion_tokens=GROQ_MAX_COMPLETION_TOKENS,
+                    max_completion_tokens=completion_tokens,
                 )
 
                 _update_groq_budget(raw_response.headers)

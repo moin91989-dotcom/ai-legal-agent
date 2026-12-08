@@ -961,3 +961,124 @@ def test_executor_recovers_precedent_from_existing_local_analysis(monkeypatch):
         assert json.loads(run.research_config)["saved_precedents"] == 1
     finally:
         db.close()
+
+
+def test_executor_marks_run_failed_on_unexpected_exception(monkeypatch):
+    ids = _create_research_records(
+        email="executor_unexpected_failure@example.com"
+    )
+    research_executor.BACKGROUND_SESSION_FACTORY = TestSessionLocal
+
+    def raise_unexpected_error(*args, **kwargs):
+        raise RuntimeError("Unexpected legislation processing failure")
+
+    monkeypatch.setattr(
+        research_executor,
+        "build_legislation_references",
+        raise_unexpected_error,
+    )
+
+    research_executor.execute_legal_research(ids["run_id"])
+
+    db = TestSessionLocal()
+    try:
+        run = (
+            db.query(ResearchRun)
+            .filter_by(id=ids["run_id"])
+            .first()
+        )
+
+        assert run.status == "failed"
+        assert run.current_stage == "failed"
+        assert run.error_message == (
+            "Unexpected legislation processing failure"
+        )
+        assert run.finished_at is not None
+    finally:
+        db.close()
+
+
+def test_executor_returns_safely_when_research_run_does_not_exist():
+    research_executor.BACKGROUND_SESSION_FACTORY = TestSessionLocal
+
+    research_executor.execute_legal_research(999999999)
+
+
+def test_existing_unverified_authority_is_refreshed():
+    ids = _create_research_records(
+        email="executor_authority_refresh@example.com"
+    )
+    db = TestSessionLocal()
+
+    try:
+        authority = LegalAuthority(
+            case_id=ids["case_id"],
+            legal_issue_id=ids["issue_id"],
+            law_name="Income Tax Ordinance, 2001",
+            provision_type="section",
+            provision_number="122(9)",
+            provision_title="Section 122 (subsection 9)",
+            provision_text="Incorrect full-section text.",
+            jurisdiction="Pakistan",
+            source_url="https://www.pakistancode.gov.pk/test.pdf",
+            source_name="Pakistan Code",
+            verification_status="unverified",
+        )
+        db.add(authority)
+        db.commit()
+        db.refresh(authority)
+
+        result = research_executor._refresh_existing_authority_if_unverified(
+            db=db,
+            authority=authority,
+            provision_text="Correct subsection 9 text.",
+            provision_title="Section 122 (subsection 9)",
+        )
+
+        db.refresh(authority)
+        assert result is True
+        assert authority.provision_text == "Correct subsection 9 text."
+
+    finally:
+        db.close()
+
+
+def test_existing_reviewed_authority_is_not_overwritten():
+    ids = _create_research_records(
+        email="executor_authority_reviewed@example.com"
+    )
+    db = TestSessionLocal()
+
+    try:
+        authority = LegalAuthority(
+            case_id=ids["case_id"],
+            legal_issue_id=ids["issue_id"],
+            law_name="Income Tax Ordinance, 2001",
+            provision_type="section",
+            provision_number="122(9)",
+            provision_title="Lawyer-reviewed subsection 9",
+            provision_text="Lawyer-reviewed legal text.",
+            jurisdiction="Pakistan",
+            source_url="https://www.pakistancode.gov.pk/test.pdf",
+            source_name="Pakistan Code",
+            verification_status="verified",
+        )
+        db.add(authority)
+        db.commit()
+        db.refresh(authority)
+
+        result = research_executor._refresh_existing_authority_if_unverified(
+            db=db,
+            authority=authority,
+            provision_text="New extracted text must not replace this.",
+            provision_title="New extracted title",
+        )
+
+        db.refresh(authority)
+        assert result is False
+        assert authority.provision_text == "Lawyer-reviewed legal text."
+        assert authority.provision_title == "Lawyer-reviewed subsection 9"
+        assert authority.verification_status == "verified"
+
+    finally:
+        db.close()

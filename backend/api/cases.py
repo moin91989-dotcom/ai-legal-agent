@@ -1,5 +1,6 @@
 
 from datetime import datetime, timezone
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -19,6 +20,8 @@ from models.document import Document
 from services.case_analysis import analyze_case_text, CaseAnalysisError
 from services.persistent_case_analysis import analyze_documents_with_cache
 from services.legal_research.issue_identification import identify_legal_issues
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/cases", tags=["Cases"])
 
@@ -421,6 +424,10 @@ def analyze_case(
         )
 
     except Exception:
+        logger.exception(
+            "Unexpected error during case analysis (case_id=%s)",
+            case_id,
+        )
         db.rollback()
 
         analysis_run.status = "failed"

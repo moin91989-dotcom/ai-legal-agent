@@ -134,6 +134,15 @@ def extract_provision_from_pdf(
 
             has_body_marker = "__" in heading_context
 
+            has_subsection_heading = bool(
+                has_valid_title
+                and re.search(
+                    r"\(\s*\d+[A-Z]*\s*\)",
+                    heading_context,
+                    re.IGNORECASE,
+                )
+            )
+
             has_inline_body = bool(
                 has_valid_title
                 and re.search(
@@ -151,7 +160,7 @@ def extract_provision_from_pdf(
                 )
             )
 
-            if has_body_marker or has_inline_body:
+            if has_body_marker or has_inline_body or has_subsection_heading:
                 matches.append({
                     "number": number,
                     "page_number": page["page_number"],
@@ -261,9 +270,10 @@ def extract_provision_from_pdf(
             re.IGNORECASE,
         )
         footnote_pattern = re.compile(
-            r"(?im)^[ \t]*\d+\s+"
-            r"(?:Added\b|Inserted\b|Ins\.\b|Subs\.\b|"
-            r"Omitted\b|Amended\b|Provisos? substituted\b|The words\b)"
+            r"(?im)^[ \t]*\d+\s*\[?\s*"
+            r"(?:Added\b|Inserted\b|Ins\.(?=\s|$)|Subs\.(?=\s|$)|"
+            r"Substituted\b|Omitted\b|Amended\b|"
+            r"Provisos?\s+substituted\b|The words\b|Words\b)"
         )
 
         remaining_start = subsection_match.start()
@@ -363,40 +373,114 @@ def extract_article_from_pdf(
     return result
 
 
+
 def clean_extracted_provision(text: str) -> str:
-    """Remove known PDF heading artifacts and standalone amendment footnotes."""
+    """Remove amendment footnote blocks without deleting current legal text."""
     if not isinstance(text, str):
         return ""
 
-    # Remove PDF numbering artifact such as "1[10A."
+    lines = text.splitlines()
+    output = []
+    i = 0
+
+    footnote_start = re.compile(
+        r"^\s*\d+\s*\[?\s*"
+        r"(?:Added\b|Inserted\b|Ins\.(?=\s|$)|Subs\.(?=\s|$)|"
+        r"Substituted\b|Omitted\b|Amended\b|"
+        r"Provisos?\s+substituted\b|The words\b|Words\b|"
+        r"The word\b|The expression\b|Expressions\b|"
+        r"Full stop\b|Sub[- ]section\b|"
+        r"The said sub-section\b|Clause\b)",
+        re.IGNORECASE,
+    )
+
+    subsection_start = re.compile(
+        r"^\s*\d*\s*\[\s*\(\s*\d+[A-Z]*\s*\)"
+        r"|^\s*\(\s*\d+[A-Z]*\s*\)",
+        re.IGNORECASE,
+    )
+
+    commencement_note_start = re.compile(
+        r"^\s*\d+\s*\[?\s*The provisions of the Constitution\b",
+        re.IGNORECASE,
+    )
+
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+
+        if commencement_note_start.match(line):
+            i += 1
+            while i < len(lines) and not re.match(
+                r"^\([a-z]\)\s+", lines[i].strip()
+            ):
+                i += 1
+            continue
+
+        if footnote_start.match(line):
+            # Special case: the 2025 substituted provisos contain an old
+            # quoted version followed by the current proviso text.
+            lookahead = "\n".join(lines[i:i + 12])
+            if re.search(
+                r"Provisos?\s+substituted.*read\s+as\s+follows",
+                lookahead,
+                re.IGNORECASE | re.DOTALL,
+            ):
+                i += 1
+                while i < len(lines):
+                    end_of_quote = bool(re.search(
+                        r"\]?\s*$",
+                        lines[i].strip(),
+                    ))
+                    i += 1
+                    if end_of_quote:
+                        break
+                continue
+
+            # Other amendment notes continue until the next real subsection.
+            i += 1
+            while i < len(lines):
+                continuation = lines[i].strip()
+
+                if subsection_start.match(lines[i]):
+                    break
+
+                # Preserve genuine legal text that may not have a subsection heading.
+                if re.match(
+                    r"^(?:Clause\s+\(\d+\)|No person\b|Provided further\b)",
+                    continuation,
+                    re.IGNORECASE,
+                ):
+                    break
+
+                i += 1
+            continue
+
+        if re.match(r"^\s*Chapter\b", line, re.IGNORECASE):
+            i += 1
+            continue
+
+        if re.match(r"^\s*Page\s+\d+\s+of\s+\d+\s*$", line, re.IGNORECASE):
+            i += 1
+            continue
+
+        if re.match(r"^\s*\d{1,4}\s*$", line):
+            i += 1
+            continue
+
+        output.append(line)
+        i += 1
+
+    cleaned = "\n".join(output)
+
     cleaned = re.sub(
         r"(?m)^\s*\d+\[(?=\d{1,3}[A-Z]{0,2}\.)",
         "",
-        text,
-    )
-
-    # Remove standalone amendment-footnote lines, not legal clauses.
-    cleaned = re.sub(
-        r"(?im)^\s*\d+\s*(?:Subs\.|Ins\.|Added\b|Omitted\b|Amended\b)[^\n]*(?:\n|$)",
-        "",
         cleaned,
     )
 
-    # Remove repeated chapter headers and standalone printed page numbers.
-    cleaned = re.sub(
-        r"(?im)^[ \t]*Chapter\b[^\n]*(?:\n|$)",
-        "",
-        cleaned,
-    )
-    cleaned = re.sub(
-        r"(?m)^\s*\d{1,4}\s*$",
-        "",
-        cleaned,
-    )
-
-    # Close a PDF wrapper only when the original text has its matching opening marker.
-    if re.match(r"^\s*\d+\[", text) and cleaned.endswith("]"):
-        cleaned = cleaned[:-1].rstrip()
+    if re.match(r"^\s*\d+\[", text) and cleaned.rstrip().endswith("]"):
+        cleaned = cleaned.rstrip()[:-1].rstrip()
 
     return cleaned.strip()
 

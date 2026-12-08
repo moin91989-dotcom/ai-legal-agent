@@ -389,3 +389,58 @@ def test_clean_extracted_provision_preserves_numbered_legal_clauses():
     assert "(1) The Commissioner may amend an assessment." in cleaned
     assert "(2) The taxpayer shall be given an opportunity of hearing." in cleaned
     assert "1. This Act may be called the Income Tax Ordinance." in cleaned
+
+def test_extract_article_199_stops_before_article_200(monkeypatch):
+    fake_pages(monkeypatch, [{
+        "page_number": 1,
+        "text": (
+            "199. Jurisdiction of High Courts.__ "
+            "Each High Court shall have power to make an order.\n"
+            "200. Appointment of Acting Chief Justice.__ "
+            "The President may appoint an Acting Chief Justice."
+        ),
+    }])
+
+    result = provision_extractor.extract_provision_from_pdf(
+        b"fake", "article", "199"
+    )
+
+    assert "Each High Court" in result["provision_text"]
+    assert "200. Appointment" not in result["provision_text"]
+    assert "Acting Chief Justice" not in result["provision_text"]
+
+
+def test_extract_section_122_stops_before_122a(monkeypatch):
+    fake_pages(monkeypatch, [{
+        "page_number": 1,
+        "text": (
+            "122. Amendment of assessments.__ "
+            "The Commissioner may amend an assessment.\n"
+            "1[122A. Revision by the Commissioner.__ "
+            "The Commissioner may call for the record."
+        ),
+    }])
+
+    result = provision_extractor.extract_provision_from_pdf(
+        b"fake", "section", "122"
+    )
+
+    assert "may amend an assessment" in result["provision_text"]
+    assert "122A." not in result["provision_text"]
+    assert "call for the record" not in result["provision_text"]
+
+
+def test_clean_extracted_provision_removes_bracketed_historical_footnotes():
+    text = (
+        "Every person shall be treated in accordance with law.\n"
+        '1[The words "old text" substituted by the Constitution Act.]\n'
+        "2 Added by the Constitution (Amendment) Act.\n"
+        "No person shall be deprived of liberty save in accordance with law."
+    )
+
+    cleaned = provision_extractor.clean_extracted_provision(text)
+
+    assert "Every person shall be treated" in cleaned
+    assert "No person shall be deprived" in cleaned
+    assert "old text" not in cleaned
+    assert "Added by the Constitution" not in cleaned
