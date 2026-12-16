@@ -1,7 +1,8 @@
-
+﻿
 "use client";
 
 import { useEffect, useState } from "react";
+import { apiFetch } from "@/lib/api";
 
 type User = {
   user_id: number;
@@ -35,18 +36,12 @@ export default function Dashboard() {
       return;
     }
 
-    const headers = {
-      Authorization: `Bearer ${token}`,
-    };
-
     Promise.all([
-      fetch("http://127.0.0.1:8000/auth/me", {
+      apiFetch("/auth/me", {
         method: "GET",
-        headers,
       }),
-      fetch("http://127.0.0.1:8000/cases/", {
+      apiFetch("/cases/", {
         method: "GET",
-        headers,
       }),
     ])
       .then(async ([userResponse, casesResponse]) => {
@@ -243,3 +238,5 @@ export default function Dashboard() {
     </main>
   );
 }
+
+

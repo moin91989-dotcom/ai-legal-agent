@@ -1,4 +1,4 @@
-"""
+﻿"""
 Tests for POST /cases/{case_id}/documents.
 
 These tests run against a separate, disposable PostgreSQL test
@@ -15,18 +15,29 @@ from fastapi.testclient import TestClient
 from fpdf import FPDF
 
 from main import app
+import api.cases as cases_api
 from tests.conftest import TestSessionLocal
 from models.user import User
 from models.case import Case
 from models.document import Document
 from models.document_processing_job import DocumentProcessingJob
+from models.ai_analysis_run import AIAnalysisRun
+from models.legal_issue import LegalIssue
 
 client = TestClient(app)
 
 PDF_MIME = "application/pdf"
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
-PDF_BYTES = b"%PDF-1.4\n%mock pdf content for testing\n"
+def _build_valid_pdf_bytes() -> bytes:
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("Arial", size=12)
+    pdf.cell(200, 10, text="PDF upload test document")
+    return bytes(pdf.output())
+
+
+PDF_BYTES = _build_valid_pdf_bytes()
 TXT_BYTES = b"this is a plain text file, not a pdf or docx"
 
 
@@ -117,7 +128,7 @@ def test_upload_pdf_as_owner_succeeds():
         assert doc.is_deleted is False
         assert job is not None
         assert job.job_type == "text_extraction"
-        assert job.status == "queued"
+        assert job.status == "completed"
     finally:
         db.close()
 
@@ -303,5 +314,239 @@ def test_upload_triggers_automatic_extraction_to_completed():
         assert job.started_at is not None
         assert job.finished_at is not None
         assert job.error_message is None
+    finally:
+        db.close()
+
+def test_case_analysis_saves_ai_identified_legal_issues(monkeypatch):
+    _, token = _register_and_login()
+    case_id = _create_case(token)
+
+    known_text = "The defendant failed to perform contractual obligations."
+    pdf_bytes = _build_pdf_with_known_text_bytes(known_text)
+
+    upload = client.post(
+        f"/cases/{case_id}/documents",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("legal_issue_test.pdf", io.BytesIO(pdf_bytes), PDF_MIME)},
+    )
+    assert upload.status_code == 201, upload.text
+    assert upload.json()["processing_status"] == "pending" or upload.json()["processing_status"] == "completed"
+
+    monkeypatch.setattr(
+        cases_api,
+        "analyze_documents_with_cache",
+        lambda documents, db, analysis_run_id: {
+            "summary": "A contractual dispute involving non-performance.",
+            "parties": [],
+            "facts": [],
+            "events": [],
+            "claims": [],
+        },
+    )
+
+    monkeypatch.setattr(
+        cases_api,
+        "identify_legal_issues",
+        lambda text: [{
+            "title": "Breach of contract",
+            "issue_question": "Whether the defendant breached the contract?",
+            "description": "The supplied facts indicate non-performance.",
+            "category": "Contract",
+            "priority": 2,
+            "confidence": 0.9,
+        }],
+    )
+
+    response = client.post(
+        f"/cases/{case_id}/analyze",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert len(body["legal_issues"]) == 1
+    assert body["legal_issues"][0]["title"] == "Breach of contract"
+
+    db = TestSessionLocal()
+    try:
+        analysis_run = (
+            db.query(AIAnalysisRun)
+            .filter(AIAnalysisRun.id == body["analysis_run_id"])
+            .first()
+        )
+        saved_issue = (
+            db.query(LegalIssue)
+            .filter(
+                LegalIssue.case_id == case_id,
+                LegalIssue.ai_analysis_run_id == body["analysis_run_id"],
+            )
+            .first()
+        )
+
+        assert analysis_run is not None
+        assert analysis_run.status == "completed"
+        assert saved_issue is not None
+        assert saved_issue.title == "Breach of contract"
+        assert saved_issue.issue_question == (
+            "Whether the defendant breached the contract?"
+        )
+        assert saved_issue.priority == 2
+        assert saved_issue.confidence == 0.9
+        assert saved_issue.status == "proposed"
+    finally:
+        db.close()
+
+
+from models.ai_analysis_chunk import AIAnalysisChunk
+from services import persistent_case_analysis
+
+
+def test_persistent_case_analysis_reuses_completed_chunks(monkeypatch):
+    _, token = _register_and_login()
+    case_id = _create_case(token)
+
+    db = TestSessionLocal()
+    try:
+        document = Document(
+            case_id=case_id,
+            filename="cache_test.pdf",
+            file_path="uploads/cache_test.pdf",
+            file_type="pdf",
+            extracted_text="A fictional tax dispute involving a disputed assessment.",
+            processing_status="completed",
+            page_count=1,
+        )
+        db.add(document)
+
+        first_run = AIAnalysisRun(
+            case_id=case_id,
+            run_type="case_understanding",
+            model_name="openai/gpt-oss-20b",
+            status="running",
+        )
+        db.add(first_run)
+        db.commit()
+        db.refresh(document)
+        db.refresh(first_run)
+
+        calls = []
+
+        def fake_call_groq(prompt):
+            calls.append(prompt)
+            return (
+                '{"summary":"A fictional tax dispute.",'
+                '"parties":[],"facts":[],"events":[],"claims":[]}'
+            )
+
+        monkeypatch.setattr(
+            persistent_case_analysis.case_analysis,
+            "_call_groq",
+            fake_call_groq,
+        )
+
+        first_result = persistent_case_analysis.analyze_documents_with_cache(
+            [document], db, first_run.id
+        )
+
+        second_run = AIAnalysisRun(
+            case_id=case_id,
+            run_type="case_understanding",
+            model_name="openai/gpt-oss-20b",
+            status="running",
+        )
+        db.add(second_run)
+        db.commit()
+        db.refresh(second_run)
+
+        second_result = persistent_case_analysis.analyze_documents_with_cache(
+            [document], db, second_run.id
+        )
+
+        cached_chunks = (
+            db.query(AIAnalysisChunk)
+            .filter(AIAnalysisChunk.document_id == document.id)
+            .all()
+        )
+
+        assert first_result == second_result
+        assert len(calls) == 1
+        assert len(cached_chunks) == 1
+        assert cached_chunks[0].status == "completed"
+        assert cached_chunks[0].analysis_run_id == second_run.id
+
+    finally:
+        db.close()
+
+
+def test_persistent_case_analysis_retries_failed_chunks(monkeypatch):
+    _, token = _register_and_login()
+    case_id = _create_case(token)
+
+    db = TestSessionLocal()
+    try:
+        document = Document(
+            case_id=case_id,
+            filename="retry_test.pdf",
+            file_path="uploads/retry_test.pdf",
+            file_type="pdf",
+            extracted_text="A fictional dispute requiring legal analysis.",
+            processing_status="completed",
+            page_count=1,
+        )
+        db.add(document)
+
+        analysis_run = AIAnalysisRun(
+            case_id=case_id,
+            run_type="case_understanding",
+            model_name="openai/gpt-oss-20b",
+            status="running",
+        )
+        db.add(analysis_run)
+        db.commit()
+        db.refresh(document)
+        db.refresh(analysis_run)
+
+        calls = []
+
+        def fake_call_groq(prompt):
+            calls.append(prompt)
+            if len(calls) == 1:
+                raise RuntimeError("Simulated temporary provider failure")
+
+            return (
+                '{"summary":"Recovered analysis.",'
+                '"parties":[],"facts":[],"events":[],"claims":[]}'
+            )
+
+        monkeypatch.setattr(
+            persistent_case_analysis.case_analysis,
+            "_call_groq",
+            fake_call_groq,
+        )
+
+        try:
+            persistent_case_analysis.analyze_documents_with_cache(
+                [document], db, analysis_run.id
+            )
+            assert False, "First attempt should fail"
+        except RuntimeError as exc:
+            assert "temporary provider failure" in str(exc)
+
+        cached = (
+            db.query(AIAnalysisChunk)
+            .filter(AIAnalysisChunk.document_id == document.id)
+            .one()
+        )
+        assert cached.status == "failed"
+
+        result = persistent_case_analysis.analyze_documents_with_cache(
+            [document], db, analysis_run.id
+        )
+
+        assert len(calls) == 2
+        assert result["summary"] == "Recovered analysis."
+        assert cached.status == "completed"
+        assert cached.result_json is not None
+
     finally:
         db.close()

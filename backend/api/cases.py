@@ -1,5 +1,6 @@
 
 from datetime import datetime, timezone
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -9,6 +10,7 @@ from models.case import Case
 from models.user import User
 from utils.auth import get_current_user
 from models.ai_analysis_run import AIAnalysisRun
+from models.legal_issue import LegalIssue
 from models.case_summary import CaseSummary
 from models.case_party import CaseParty
 from models.case_fact import CaseFact
@@ -16,6 +18,10 @@ from models.case_event import CaseEvent
 from models.case_claim import CaseClaim
 from models.document import Document
 from services.case_analysis import analyze_case_text, CaseAnalysisError
+from services.persistent_case_analysis import analyze_documents_with_cache
+from services.legal_research.issue_identification import identify_legal_issues
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/cases", tags=["Cases"])
 
@@ -225,7 +231,25 @@ def analyze_case(
 
     try:
         # Run AI analysis
-        result = analyze_case_text(case_text)
+        result = analyze_documents_with_cache(documents, db, analysis_run.id)
+
+        # Identify legal issues without making Phase 1 analysis dependent
+        # on the success of the separate issue-identification AI call.
+        legal_issue_warning = None
+
+        try:
+            compact_issue_context = (
+                f"CASE SUMMARY:\n{result.get('summary', '')}\n\n"
+                f"PARTIES:\n{result.get('parties', [])}\n\n"
+                f"KEY FACTS:\n{result.get('facts', [])}\n\n"
+                f"EVENTS:\n{result.get('events', [])}\n\n"
+                f"CLAIMS AND DEFENCES:\n{result.get('claims', [])}"
+            )
+            identified_issues = identify_legal_issues(compact_issue_context)
+        except CaseAnalysisError as exc:
+            identified_issues = []
+            legal_issue_warning = str(exc)
+
 
         # ---------------------------------------------------------
         # SOURCE DOCUMENT MAPPING
@@ -353,6 +377,25 @@ def analyze_case(
                 )
             )
 
+        # ---------------------------------------------------------
+        # SAVE AI-IDENTIFIED LEGAL ISSUES
+        # ---------------------------------------------------------
+
+        for issue in identified_issues:
+            db.add(
+                LegalIssue(
+                    case_id=case_id,
+                    ai_analysis_run_id=analysis_run.id,
+                    title=issue["title"],
+                    issue_question=issue["issue_question"],
+                    description=issue["description"],
+                    category=issue["category"],
+                    priority=issue["priority"],
+                    confidence=issue["confidence"],
+                    status="proposed"
+                )
+            )
+
         # Mark analysis as completed
         analysis_run.status = "completed"
         analysis_run.finished_at = datetime.now(timezone.utc)
@@ -363,7 +406,9 @@ def analyze_case(
             "message": "Case analysis completed successfully",
             "case_id": case_id,
             "analysis_run_id": analysis_run.id,
-            "result": result
+            "result": result,
+            "legal_issues": identified_issues,
+            "legal_issue_identification_warning": legal_issue_warning
         }
 
     except CaseAnalysisError as exc:
@@ -379,6 +424,10 @@ def analyze_case(
         )
 
     except Exception:
+        logger.exception(
+            "Unexpected error during case analysis (case_id=%s)",
+            case_id,
+        )
         db.rollback()
 
         analysis_run.status = "failed"
