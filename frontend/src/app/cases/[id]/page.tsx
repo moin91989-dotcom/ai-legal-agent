@@ -178,6 +178,7 @@ export default function CaseDetailPage() {
   const [analysisError, setAnalysisError] = useState("");
 
   const [researchStarting, setResearchStarting] = useState(false);
+  const [judgeName, setJudgeName] = useState("");
   const [researchRun, setResearchRun] = useState<ResearchRun | null>(null);
   const [researchReport, setResearchReport] = useState<ResearchReport | null>(null);
   const [researchError, setResearchError] = useState("");
@@ -429,7 +430,11 @@ export default function CaseDetailPage() {
           headers: {
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({}),
+          body: JSON.stringify({
+            research_config: judgeName.trim()
+              ? { judge_name: judgeName.trim() }
+              : {},
+          }),
         }
       );
 
@@ -1581,6 +1586,28 @@ export default function CaseDetailPage() {
                 <p className="mt-2 text-sm text-gray-600">
                   Research legal issues, applicable legislation, judgments,
                   and precedents for lawyer review.
+                </p>
+              </div>
+
+              <div className="mb-5 max-w-xl">
+                <label
+                  htmlFor="research-judge-name"
+                  className="mb-2 block text-sm font-medium text-gray-700"
+                >
+                  Judge name (optional)
+                </label>
+                <input
+                  id="research-judge-name"
+                  type="text"
+                  value={judgeName}
+                  onChange={(event) => setJudgeName(event.target.value)}
+                  maxLength={150}
+                  placeholder="e.g. Justice name"
+                  disabled={researchStarting || (!!researchRun && !["completed", "failed"].includes(researchRun.status))}
+                  className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 disabled:bg-gray-100"
+                />
+                <p className="mt-1 text-xs text-gray-500">
+                  If provided, external case-law searches will use this judge filter.
                 </p>
               </div>
 

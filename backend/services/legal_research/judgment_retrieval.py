@@ -1,4 +1,4 @@
-﻿import re
+import re
 from typing import Any
 
 from sqlalchemy import or_
@@ -133,6 +133,7 @@ from services.legal_research.pakistan_case_law_mcp import search_cases
 def search_external_judgments(
     query: str,
     limit: int = 10,
+    judge: str | None = None,
 ) -> list[dict[str, Any]]:
     """Retrieve transient external case-law references through MCP."""
 
@@ -142,11 +143,16 @@ def search_external_judgments(
     query = query.strip()[:MAX_QUERY_LENGTH]
     limit = max(1, min(limit, 10))
 
-    response = search_cases(
-        query=query,
-        limit=limit,
-        sort="relevance",
-    )
+    search_arguments = {
+        "query": query,
+        "limit": limit,
+        "sort": "relevance",
+    }
+
+    if isinstance(judge, str) and judge.strip():
+        search_arguments["judge"] = judge.strip()[:150]
+
+    response = search_cases(**search_arguments)
 
     if not isinstance(response, dict):
         return []

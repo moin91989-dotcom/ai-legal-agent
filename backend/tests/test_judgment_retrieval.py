@@ -1,4 +1,4 @@
-﻿from datetime import date
+from datetime import date
 
 from services.legal_research.judgment_retrieval import (
     calculate_relevance,
@@ -162,6 +162,25 @@ def test_external_search_normalizes_mcp_results(monkeypatch):
     assert results[0]["is_external_reference"] is True
     assert results[0]["relevance_score"] > 0
 
+
+def test_external_search_forwards_optional_judge_filter(monkeypatch):
+    from services.legal_research import judgment_retrieval as retrieval
+
+    captured = {}
+
+    def fake_search(**kwargs):
+        captured.update(kwargs)
+        return {"items": []}
+
+    monkeypatch.setattr(retrieval, "search_cases", fake_search)
+
+    retrieval.search_external_judgments(
+        "constitutional rights",
+        judge="  Justice Example  ",
+    )
+
+    assert captured["judge"] == "Justice Example"
+    assert captured["query"] == "constitutional rights"
 
 def test_external_search_uses_result_as_snippet_fallback(monkeypatch):
     from services.legal_research import judgment_retrieval as retrieval

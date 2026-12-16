@@ -1,4 +1,4 @@
-﻿from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 from services.legal_research.external_judgment_retrieval import (
     retrieve_and_persist_external_judgment,
@@ -102,9 +102,9 @@ def test_detects_duplicate_content_hash(mock_get_case):
     db = fake_db()
 
     existing_judgment = MagicMock()
-    db.query.return_value.filter.return_value.first.return_value = (
-        existing_judgment
-    )
+    db.query.return_value.filter.return_value.first.side_effect = [
+        None, existing_judgment
+    ]
 
     result = retrieve_and_persist_external_judgment(db, 187474)
 
@@ -167,9 +167,11 @@ def test_rejects_existing_source_with_different_text(mock_get_case):
     db = fake_db()
 
     existing_judgment = MagicMock()
+    existing_judgment.external_case_id = None
     existing_judgment.judgment_text = "A different judgment body"
 
     db.query.return_value.filter.return_value.first.side_effect = [
+        None,
         None,
         existing_judgment,
     ]
@@ -179,6 +181,33 @@ def test_rejects_existing_source_with_different_text(mock_get_case):
     assert result["success"] is False
     assert result["status"] == "source_conflict"
     assert result["judgment_id"] == existing_judgment.id
+    db.add.assert_not_called()
+
+
+@patch(
+    "services.legal_research.external_judgment_retrieval.get_case"
+)
+def test_rejects_source_url_linked_to_different_external_case_id(mock_get_case):
+    mock_get_case.return_value = valid_response()
+    db = fake_db()
+
+    existing_judgment = MagicMock()
+    existing_judgment.id = 987
+    existing_judgment.external_case_id = 999999
+    existing_judgment.judgment_text = None
+
+    db.query.return_value.filter.return_value.first.side_effect = [
+        None,
+        None,
+        existing_judgment,
+    ]
+
+    result = retrieve_and_persist_external_judgment(db, 187474)
+
+    assert result["success"] is False
+    assert result["status"] == "external_case_id_conflict"
+    assert result["judgment_id"] == 987
+    assert existing_judgment.external_case_id == 999999
     db.add.assert_not_called()
 
 
@@ -239,9 +268,83 @@ def test_persists_judgment_in_real_sqlalchemy_session(mock_get_case):
         )
 
         assert second_result["success"] is True
-        assert second_result["status"] == "duplicate"
+        assert second_result["status"] == "cached"
+        mock_get_case.assert_called_once_with(187474, section="full")
 
         assert db.query(Judgment).count() == 1
+
+    finally:
+        db.close()
+        Base.metadata.drop_all(engine, tables=[Judgment.__table__])
+        engine.dispose()
+
+
+@patch(
+    "services.legal_research.external_judgment_retrieval.get_case"
+)
+def test_rejects_mismatched_mcp_case_id(mock_get_case):
+    response = valid_response()
+    response["id"] = 999999
+    mock_get_case.return_value = response
+    db = fake_db()
+
+    result = retrieve_and_persist_external_judgment(db, 187474)
+
+    assert result["success"] is False
+    assert result["status"] == "case_id_mismatch"
+    mock_get_case.assert_called_once_with(187474, section="full")
+    db.add.assert_not_called()
+    db.flush.assert_not_called()
+
+
+@patch(
+    "services.legal_research.external_judgment_retrieval.get_case"
+)
+def test_refreshes_incomplete_cached_judgment(mock_get_case):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from database import Base
+    from models.judgment import Judgment
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine, tables=[Judgment.__table__])
+    TestSession = sessionmaker(bind=engine)
+    db = TestSession()
+
+    try:
+        incomplete = Judgment(
+            title="Incomplete cached judgment",
+            court="Lahore High Court",
+            external_case_id=187474,
+            source_name="Pakistan Case Law MCP",
+            retrieval_status="failed",
+            judgment_text="Short text",
+            retrieval_attempts=1,
+            verification_status="unverified",
+        )
+        db.add(incomplete)
+        db.commit()
+        original_id = incomplete.id
+
+        mock_get_case.return_value = valid_response()
+        result = retrieve_and_persist_external_judgment(db, 187474)
+
+        assert result["success"] is True
+        assert result["status"] == "downloaded"
+        assert result["judgment_id"] == original_id
+
+        db.commit()
+        saved = db.query(Judgment).filter(
+            Judgment.external_case_id == 187474
+        ).one()
+
+        assert saved.id == original_id
+        assert saved.judgment_text == "A" * 500
+        assert saved.retrieval_status == "downloaded"
+        assert saved.retrieval_attempts == 2
+        assert db.query(Judgment).count() == 1
+        mock_get_case.assert_called_once_with(187474, section="full")
 
     finally:
         db.close()

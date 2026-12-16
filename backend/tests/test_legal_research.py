@@ -780,3 +780,96 @@ def test_multiple_research_runs_for_same_case_are_allowed():
         }
     finally:
         db.close()
+
+def test_two_cases_keep_research_reports_and_latest_runs_isolated():
+    user_id, token = _register_and_login()
+
+    case_a_id = _create_case(token)
+    case_b_id = _create_case(token)
+    assert case_a_id != case_b_id
+
+    run_a_id = _create_report_run(user_id, case_a_id)
+    run_b_id = _create_report_run(user_id, case_b_id)
+
+    db = TestSessionLocal()
+    try:
+        judgment = Judgment(
+            title="Multi-case isolation test judgment",
+            citation="2025 SCMR 200",
+            court="Supreme Court of Pakistan",
+            judgment_text=(
+                "This judgment is used to test case-level "
+                "research isolation. " * 20
+            ),
+            verification_status="unverified",
+        )
+        db.add(judgment)
+        db.commit()
+        db.refresh(judgment)
+
+        db.add_all([
+            JudgmentAnalysis(
+                judgment_id=judgment.id,
+                research_run_id=run_a_id,
+                summary="Analysis belonging only to Case A.",
+                legal_issues="Case A issue.",
+                holding="Case A holding.",
+                analysis_status="completed",
+            ),
+            JudgmentAnalysis(
+                judgment_id=judgment.id,
+                research_run_id=run_b_id,
+                summary="Analysis belonging only to Case B.",
+                legal_issues="Case B issue.",
+                holding="Case B holding.",
+                analysis_status="completed",
+            ),
+        ])
+        db.commit()
+    finally:
+        db.close()
+
+    headers = {"Authorization": f"Bearer {token}"}
+
+    report_a = client.get(
+        f"/legal-research/{run_a_id}/report",
+        headers=headers,
+    )
+    report_b = client.get(
+        f"/legal-research/{run_b_id}/report",
+        headers=headers,
+    )
+
+    assert report_a.status_code == 200, report_a.text
+    assert report_b.status_code == 200, report_b.text
+
+    body_a = report_a.json()
+    body_b = report_b.json()
+
+    assert body_a["research_run"]["case_id"] == case_a_id
+    assert body_b["research_run"]["case_id"] == case_b_id
+
+    assert [
+        item["summary"] for item in body_a["judgment_analyses"]
+    ] == ["Analysis belonging only to Case A."]
+
+    assert [
+        item["summary"] for item in body_b["judgment_analyses"]
+    ] == ["Analysis belonging only to Case B."]
+
+    latest_a = client.get(
+        f"/cases/{case_a_id}/legal-research/latest",
+        headers=headers,
+    )
+    latest_b = client.get(
+        f"/cases/{case_b_id}/legal-research/latest",
+        headers=headers,
+    )
+
+    assert latest_a.status_code == 200, latest_a.text
+    assert latest_b.status_code == 200, latest_b.text
+
+    assert latest_a.json()["id"] == run_a_id
+    assert latest_b.json()["id"] == run_b_id
+    assert latest_a.json()["case_id"] == case_a_id
+    assert latest_b.json()["case_id"] == case_b_id

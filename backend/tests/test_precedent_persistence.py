@@ -1,4 +1,4 @@
-﻿import uuid
+import uuid
 
 import pytest
 
@@ -254,3 +254,55 @@ def test_persistence_handles_concurrent_duplicate_insert(
     finally:
         competing_db.rollback()
         competing_db.close()
+
+def test_persistence_preserves_lawyer_reviewed_precedent(
+    precedent_records,
+    monkeypatch,
+):
+    db, case_id, issue_id, judgment_id = precedent_records
+
+    reviewed = Precedent(
+        case_id=case_id,
+        legal_issue_id=issue_id,
+        judgment_id=judgment_id,
+        classification="adverse",
+        reasoning="Lawyer-reviewed reasoning.",
+        fact_similarity=40.0,
+        issue_similarity=85.0,
+        confidence=0.91,
+        authority_level=None,
+        lawyer_review_status="corrected",
+        lawyer_notes="Lawyer correction must be preserved.",
+    )
+    db.add(reviewed)
+    db.commit()
+    db.refresh(reviewed)
+
+    reviewed_id = reviewed.id
+
+    def classifier_must_not_run(**kwargs):
+        raise AssertionError(
+            "Classifier must not overwrite an existing reviewed precedent."
+        )
+
+    monkeypatch.setattr(
+        precedent_persistence,
+        "classify_precedent",
+        classifier_must_not_run,
+    )
+
+    args = _arguments(case_id, issue_id, judgment_id)
+    args["db"] = db
+
+    result = precedent_persistence.classify_and_persist_precedent(**args)
+
+    db.refresh(reviewed)
+
+    assert result["created"] is False
+    assert result["reason"] == "duplicate"
+    assert result["precedent_id"] == reviewed_id
+    assert reviewed.classification == "adverse"
+    assert reviewed.reasoning == "Lawyer-reviewed reasoning."
+    assert reviewed.confidence == 0.91
+    assert reviewed.lawyer_review_status == "corrected"
+    assert reviewed.lawyer_notes == "Lawyer correction must be preserved."

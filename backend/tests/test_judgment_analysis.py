@@ -1,4 +1,4 @@
-﻿import json
+import json
 
 import pytest
 
@@ -298,3 +298,163 @@ def test_analyze_judgment_accepts_exact_maximum_size(monkeypatch):
     )
 
     assert result["summary"] == "Maximum-size judgment summary."
+
+
+def test_json_analysis_valid_response_uses_one_call(monkeypatch):
+    calls = []
+
+    def fake_groq(prompt, **kwargs):
+        calls.append(prompt)
+        return '{"summary": "Valid response"}'
+
+    monkeypatch.setattr(judgment_analysis, "_call_groq", fake_groq)
+
+    result = judgment_analysis._request_json_analysis(
+        "Original prompt",
+        max_completion_tokens=1000,
+        failure_message="Analysis failed",
+    )
+
+    assert result == {"summary": "Valid response"}
+    assert len(calls) == 1
+
+
+def test_json_analysis_repairs_invalid_response_once(monkeypatch):
+    calls = []
+
+    def fake_groq(prompt, **kwargs):
+        calls.append(prompt)
+
+        if len(calls) == 1:
+            return "Invalid JSON response"
+
+        return '{"summary": "Successfully repaired"}'
+
+    monkeypatch.setattr(judgment_analysis, "_call_groq", fake_groq)
+
+    result = judgment_analysis._request_json_analysis(
+        "Original prompt",
+        max_completion_tokens=1000,
+        failure_message="Analysis failed",
+    )
+
+    assert result == {"summary": "Successfully repaired"}
+    assert len(calls) == 2
+    assert "Repair the following AI response" in calls[1]
+    assert "Original prompt" not in calls[1]
+
+
+def test_json_analysis_repair_failure_raises_controlled_error(monkeypatch):
+    calls = []
+
+    def fake_groq(prompt, **kwargs):
+        calls.append(prompt)
+        return "Still invalid JSON"
+
+    monkeypatch.setattr(judgment_analysis, "_call_groq", fake_groq)
+
+    with pytest.raises(
+        CaseAnalysisError,
+        match="Analysis failed after one JSON repair attempt",
+    ):
+        judgment_analysis._request_json_analysis(
+            "Original prompt",
+            max_completion_tokens=1000,
+            failure_message="Analysis failed",
+        )
+
+    assert len(calls) == 2
+
+
+def test_json_analysis_repair_input_is_limited_to_last_6000_chars(monkeypatch):
+    calls = []
+    invalid_response = ("A" * 1000) + ("B" * 6000)
+
+    def fake_groq(prompt, **kwargs):
+        calls.append(prompt)
+
+        if len(calls) == 1:
+            return invalid_response
+
+        return '{"summary": "Repaired"}'
+
+    monkeypatch.setattr(judgment_analysis, "_call_groq", fake_groq)
+
+    result = judgment_analysis._request_json_analysis(
+        "Original prompt",
+        max_completion_tokens=1000,
+        failure_message="Analysis failed",
+    )
+
+    assert result == {"summary": "Repaired"}
+    assert len(calls) == 2
+    assert ("B" * 6000) in calls[1]
+    assert ("A" * 1000) not in calls[1]
+
+
+
+def test_json_repair_returns_valid_first_response_without_retry(monkeypatch):
+    calls = []
+    expected = {"summary": "Valid analysis."}
+
+    def fake_groq(prompt, **kwargs):
+        calls.append(prompt)
+        return json.dumps(expected)
+
+    monkeypatch.setattr(judgment_analysis, "_call_groq", fake_groq)
+
+    result = judgment_analysis._request_json_analysis(
+        "Original prompt",
+        max_completion_tokens=1000,
+        failure_message="Analysis failed",
+    )
+
+    assert result == expected
+    assert len(calls) == 1
+    assert calls[0] == "Original prompt"
+
+
+def test_json_repair_retries_once_and_returns_repaired_object(monkeypatch):
+    calls = []
+    expected = {"summary": "Repaired analysis."}
+
+    def fake_groq(prompt, **kwargs):
+        calls.append(prompt)
+        if len(calls) == 1:
+            return '{"summary": invalid json'
+        return json.dumps(expected)
+
+    monkeypatch.setattr(judgment_analysis, "_call_groq", fake_groq)
+
+    result = judgment_analysis._request_json_analysis(
+        "Original prompt",
+        max_completion_tokens=1000,
+        failure_message="Analysis failed",
+    )
+
+    assert result == expected
+    assert len(calls) == 2
+    assert "INVALID RESPONSE TO REPAIR" in calls[1]
+    assert "Do not perform new research" in calls[1]
+
+
+def test_json_repair_stops_after_one_failed_repair(monkeypatch):
+    calls = []
+
+    def fake_groq(prompt, **kwargs):
+        calls.append(prompt)
+        return "This is not valid JSON."
+
+    monkeypatch.setattr(judgment_analysis, "_call_groq", fake_groq)
+
+    with pytest.raises(
+        CaseAnalysisError,
+        match="after one JSON repair attempt",
+    ):
+        judgment_analysis._request_json_analysis(
+            "Original prompt",
+            max_completion_tokens=1000,
+            failure_message="Analysis failed",
+        )
+
+    assert len(calls) == 2

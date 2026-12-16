@@ -1,4 +1,4 @@
-﻿import hashlib
+import hashlib
 from datetime import date, datetime, timezone
 from urllib.parse import urlparse
 
@@ -59,6 +59,27 @@ def retrieve_and_persist_external_judgment(db, external_case_id):
             "reason": "External case ID must be a positive integer.",
         }
 
+    cached_judgment = (
+        db.query(Judgment)
+        .filter(Judgment.external_case_id == external_case_id)
+        .first()
+    )
+
+    if (
+        cached_judgment is not None
+        and cached_judgment.source_name == SOURCE_NAME
+        and cached_judgment.retrieval_status == "downloaded"
+        and isinstance(cached_judgment.judgment_text, str)
+        and len(cached_judgment.judgment_text.strip()) >= MIN_JUDGMENT_TEXT_LENGTH
+    ):
+        return {
+            "success": True,
+            "status": "cached",
+            "judgment_id": cached_judgment.id,
+            "text_length": len(cached_judgment.judgment_text),
+            "reason": "Complete judgment already exists in the database.",
+        }
+
     response = get_case(external_case_id, section="full")
 
     if not isinstance(response, dict):
@@ -66,6 +87,18 @@ def retrieve_and_persist_external_judgment(db, external_case_id):
             "success": False,
             "status": "invalid_response",
             "reason": "MCP returned an invalid response.",
+        }
+
+    response_id = response.get("id")
+    if (
+        not isinstance(response_id, int)
+        or isinstance(response_id, bool)
+        or response_id != external_case_id
+    ):
+        return {
+            "success": False,
+            "status": "case_id_mismatch",
+            "reason": "MCP response ID is missing, invalid, or does not match the requested case.",
         }
 
     body_text = response.get("body_text")
@@ -119,7 +152,6 @@ def retrieve_and_persist_external_judgment(db, external_case_id):
         }
 
     source_url = source_url.strip()
-
     content_hash = hashlib.sha256(body_text.encode("utf-8")).hexdigest()
     retrieved_at = datetime.now(timezone.utc)
 
@@ -129,7 +161,7 @@ def retrieve_and_persist_external_judgment(db, external_case_id):
         .first()
     )
 
-    if existing_by_hash is not None:
+    if existing_by_hash is not None and existing_by_hash is not cached_judgment:
         return {
             "success": True,
             "status": "duplicate",
@@ -143,7 +175,22 @@ def retrieve_and_persist_external_judgment(db, external_case_id):
         .first()
     )
 
-    if existing_by_url is not None:
+    if existing_by_url is not None and existing_by_url is not cached_judgment:
+        existing_external_id = existing_by_url.external_case_id
+
+        if (
+            existing_external_id is not None
+            and existing_external_id != external_case_id
+        ):
+            return {
+                "success": False,
+                "status": "external_case_id_conflict",
+                "judgment_id": existing_by_url.id,
+                "reason": (
+                    "Source URL is already linked to a different external case ID."
+                ),
+            }
+
         if existing_by_url.judgment_text:
             return {
                 "success": False,
@@ -153,9 +200,14 @@ def retrieve_and_persist_external_judgment(db, external_case_id):
             }
 
         judgment = existing_by_url
+    elif cached_judgment is not None:
+        judgment = cached_judgment
+    elif existing_by_url is not None:
+        judgment = existing_by_url
     else:
         judgment = Judgment()
 
+    judgment.external_case_id = external_case_id
     judgment.title = title.strip()[:500]
     judgment.citation = (
         str(response["citation"]).strip()[:255]
@@ -180,13 +232,13 @@ def retrieve_and_persist_external_judgment(db, external_case_id):
     judgment.retrieval_attempts = (judgment.retrieval_attempts or 0) + 1
     judgment.retrieval_error = None
     judgment.retrieved_at = retrieved_at
-    judgment.source_url = source_url.strip()
+    judgment.source_url = source_url
     judgment.source_name = SOURCE_NAME
-    judgment.verification_status = "unverified"
+    judgment.verification_status = (
+        judgment.verification_status or "unverified"
+    )
     judgment.content_hash = content_hash
 
-    # Isolate this judgment write so a flush failure does not invalidate
-    # the caller's outer research transaction.
     with db.begin_nested():
         db.add(judgment)
         db.flush()

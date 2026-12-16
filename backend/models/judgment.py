@@ -1,4 +1,4 @@
-﻿
+
 from sqlalchemy import (
     Column,
     Integer,
@@ -16,6 +16,13 @@ class Judgment(Base):
     __tablename__ = "judgments"
 
     id = Column(Integer, primary_key=True, index=True)
+
+    external_case_id = Column(
+        Integer,
+        nullable=True,
+        unique=True,
+        index=True
+    )
 
     title = Column(String(500), nullable=False, index=True)
 

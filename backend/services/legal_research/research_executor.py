@@ -1,4 +1,4 @@
-﻿
+
 import json
 import re
 from urllib.parse import urlparse
@@ -159,6 +159,21 @@ def execute_legal_research(research_run_id: int) -> None:
 
         if run is None:
             return
+
+        research_config = {}
+        if run.research_config:
+            try:
+                parsed_config = json.loads(run.research_config)
+                if isinstance(parsed_config, dict):
+                    research_config = parsed_config
+            except (TypeError, ValueError):
+                research_config = {}
+
+        judge_name = research_config.get("judge_name")
+        if isinstance(judge_name, str):
+            judge_name = judge_name.strip()[:150] or None
+        else:
+            judge_name = None
 
         run.status = "running"
         run.progress = 5
@@ -595,8 +610,13 @@ def execute_legal_research(research_run_id: int) -> None:
                     )
 
             try:
+                search_kwargs = {"limit": 10}
+                if judge_name:
+                    search_kwargs["judge"] = judge_name
+
                 external_results = search_external_judgments(
-                    query_text, limit=10
+                    query_text,
+                    **search_kwargs,
                 )
                 if not isinstance(external_results, list):
                     external_results = []
