@@ -1,4 +1,4 @@
-
+﻿
 "use client";
 
 import { useEffect, useState } from "react";
@@ -70,6 +70,53 @@ type AnalysisResult = {
   facts: AnalysisFact[];
   events: AnalysisEvent[];
   claims: AnalysisClaim[];
+};
+
+type TimelineEvent = AnalysisEvent & {
+  id: number;
+  event_order: number | null;
+};
+
+type TimelineResponse = {
+  case_id: number;
+  analysis_run_id: number;
+  total_events: number;
+  dated_events: TimelineEvent[];
+  undated_events: TimelineEvent[];
+};
+
+type ContradictionSource = {
+  type: string;
+  record_id: number;
+  text: string;
+  document_id: number | null;
+  document_name: string | null;
+  page_number: number | null;
+  snippet: string | null;
+};
+
+type CaseContradiction = {
+  id: number;
+  case_id: number;
+  analysis_run_id: number;
+  conflict_type: string;
+  source_a: ContradictionSource;
+  source_b: ContradictionSource;
+  explanation: string;
+  confidence: number | null;
+  severity: string;
+  review_status: string;
+  review_note: string | null;
+  reviewed_at: string | null;
+  created_at: string | null;
+};
+
+type ContradictionsResponse = {
+  case_id: number;
+  analysis_run_id: number;
+  total_contradictions: number;
+  newly_detected?: number;
+  contradictions: CaseContradiction[];
 };
 
 type ResearchRun = {
@@ -154,6 +201,101 @@ type ResearchReport = {
   research_queries: Record<string, unknown>[];
   generated_at: string;
 };
+type AssessmentItem = {
+  type: string;
+  count?: number;
+  detail: string;
+};
+
+type AssessmentPrecedent = {
+  precedent_id: number;
+  judgment_id: number;
+  judgment_title: string | null;
+  citation: string | null;
+  court: string | null;
+  classification: string;
+  review_status: string;
+  reasoning: string | null;
+  confidence: number | null;
+  fact_similarity: number | null;
+  issue_similarity: number | null;
+};
+
+type AssessmentLegalIssue = {
+  id: number;
+  title: string;
+  question: string | null;
+  priority: string | null;
+  status: string | null;
+};
+
+type AssessmentDiscrepancy = {
+  id: number;
+  conflict_type: string;
+  severity: string;
+  explanation: string;
+  review_status: string;
+};
+
+type LawyerPreparation = {
+  case_id: number;
+  analysis_run_id: number;
+  summary: Record<string, unknown>;
+  counts: Record<string, number>;
+  legal_issues: unknown[];
+  facts_for_hearing: unknown[];
+  claims_and_defences: unknown[];
+  chronology: unknown[];
+  questions_for_counsel: unknown[];
+  oral_submission_preparation: unknown[];
+  precedent_review: Record<string, unknown>;
+  evidence_and_verification_checklist: unknown[];
+  possible_discrepancies: unknown[];
+  hearing_checklist: unknown[];
+  scope_notes: unknown[];
+};
+type CaseStrengthAssessment = {
+  case_id: number;
+  analysis_run_id: number;
+  assessment_type: string;
+  overall_rating: string;
+  overall_reason: string;
+  counts: {
+    facts: number;
+    traceable_facts: number;
+    facts_needing_source_review: number;
+    claims_and_defences: number;
+    events: number;
+    legal_issues: number;
+    case_wide_authorities: number;
+    verified_authorities: number;
+    authorities_needing_verification: number;
+    reviewed_precedents: number;
+    supporting_precedents: number;
+    adverse_precedents: number;
+    distinguishable_precedents: number;
+    pending_precedents: number;
+    rejected_precedents_excluded: number;
+    possible_discrepancies_needing_review: number;
+  };
+  strengths: AssessmentItem[];
+  weaknesses: AssessmentItem[];
+  evidence_gaps: AssessmentItem[];
+  risks: AssessmentItem[];
+  legal_issues: AssessmentLegalIssue[];
+  precedent_review: {
+    supporting: AssessmentPrecedent[];
+    adverse: AssessmentPrecedent[];
+    distinguishable: AssessmentPrecedent[];
+    pending: AssessmentPrecedent[];
+    rejected_excluded: AssessmentPrecedent[];
+  };
+  contradiction_review: {
+    needs_review: AssessmentDiscrepancy[];
+    other_review_statuses_count: number;
+  };
+  scope_notes: string[];
+};
 export default function CaseDetailPage() {
   const params = useParams();
   const caseId = params.id;
@@ -176,6 +318,105 @@ export default function CaseDetailPage() {
   const [analysisResult, setAnalysisResult] =
     useState<AnalysisResult | null>(null);
   const [analysisError, setAnalysisError] = useState("");
+  const [timelineData, setTimelineData] =
+    useState<TimelineResponse | null>(null);
+  const [contradictions, setContradictions] =
+    useState<CaseContradiction[]>([]);
+  const [contradictionsLoading, setContradictionsLoading] = useState(false);
+  const [detectingContradictions, setDetectingContradictions] =
+    useState(false);
+  const [contradictionsError, setContradictionsError] = useState("");
+  const [contradictionsMessage, setContradictionsMessage] = useState("");
+  const [strengthAssessment, setStrengthAssessment] =
+    useState<CaseStrengthAssessment | null>(null);
+  const [strengthAssessmentLoading, setStrengthAssessmentLoading] =
+    useState(false);
+  const [strengthAssessmentError, setStrengthAssessmentError] = useState("");
+  const [lawyerPreparation, setLawyerPreparation] =
+    useState<LawyerPreparation | null>(null);
+  const [lawyerPreparationLoading, setLawyerPreparationLoading] =
+    useState(false);
+  const [lawyerPreparationError, setLawyerPreparationError] = useState("");
+  const [draftType, setDraftType] = useState("constitutional_petition");
+  const [legalDraft, setLegalDraft] = useState<any>(null);
+  const [legalDraftLoading, setLegalDraftLoading] = useState(false);
+  const [legalDraftError, setLegalDraftError] = useState("");
+  const [finalCaseReport, setFinalCaseReport] = useState<any>(null);
+  const [finalReportLoading, setFinalReportLoading] = useState(false);
+  const [finalReportError, setFinalReportError] = useState("");
+  const [finalPdfLoading, setFinalPdfLoading] = useState(false);
+
+  const generateFinalCaseReport = async () => {
+    setFinalReportLoading(true);
+    setFinalReportError("");
+    try {
+      const response = await apiFetch(`/cases/${caseId}/final-report`, { method: "GET" });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.detail || "Failed to generate final case report.");
+      }
+      setFinalCaseReport(data);
+    } catch (err) {
+      setFinalReportError(err instanceof Error ? err.message : "Failed to generate final case report.");
+    } finally {
+      setFinalReportLoading(false);
+    }
+  };
+
+  const downloadFinalCaseReportPdf = async () => {
+    setFinalPdfLoading(true);
+    setFinalReportError("");
+    try {
+      const response = await apiFetch(`/cases/${caseId}/final-report/pdf`, { method: "GET" });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || "Failed to download final report PDF.");
+      }
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `case-${caseId}-final-preparation-report.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      setFinalReportError(err instanceof Error ? err.message : "Failed to download final report PDF.");
+    } finally {
+      setFinalPdfLoading(false);
+    }
+  };
+
+  const generateLegalDraft = async () => {
+    setLegalDraftLoading(true);
+    setLegalDraftError("");
+    try {
+      const response = await apiFetch(
+        `/cases/${caseId}/legal-draft?draft_type=${encodeURIComponent(draftType)}`,
+        { method: "GET" }
+      );
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.detail || "Failed to generate legal draft.");
+      }
+      setLegalDraft(data);
+    } catch (err) {
+      setLegalDraftError(
+        err instanceof Error ? err.message : "Failed to generate legal draft."
+      );
+    } finally {
+      setLegalDraftLoading(false);
+    }
+  };
+
+  const timelineEvents: TimelineEvent[] = timelineData
+    ? [...timelineData.dated_events, ...timelineData.undated_events]
+    : (analysisResult?.events ?? []).map((event, index) => ({
+        ...event,
+        id: -(index + 1),
+        event_order: null,
+      }));
 
   const [researchStarting, setResearchStarting] = useState(false);
   const [judgeName, setJudgeName] = useState("");
@@ -191,6 +432,41 @@ export default function CaseDetailPage() {
     useState<Record<number, string>>({});
   const [deletingDocumentId, setDeletingDocumentId] =
     useState<number | null>(null);
+
+  const detectContradictions = async () => {
+    setDetectingContradictions(true);
+    setContradictionsError("");
+    setContradictionsMessage("");
+
+    try {
+      const response = await apiFetch(
+        `/cases/${caseId}/contradictions/detect`,
+        { method: "POST" }
+      );
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(
+          errorData.detail || "Unable to detect contradictions."
+        );
+      }
+
+      const data: ContradictionsResponse = await response.json();
+      setContradictions(data.contradictions || []);
+      setContradictionsMessage(
+        `${data.newly_detected ?? 0} new discrepancy(ies) detected. ` +
+        `${data.total_contradictions} total saved for this analysis.`
+      );
+    } catch (error) {
+      setContradictionsError(
+        error instanceof Error
+          ? error.message
+          : "Unable to detect contradictions."
+      );
+    } finally {
+      setDetectingContradictions(false);
+    }
+  };
 
   const loadDocuments = async () => {
     if (!localStorage.getItem("access_token")) {
@@ -564,6 +840,245 @@ export default function CaseDetailPage() {
   useEffect(() => {
     let cancelled = false;
 
+    const restoreLatestAnalysis = async () => {
+      if (!localStorage.getItem("access_token")) {
+        return;
+      }
+
+      try {
+        const response = await apiFetch(
+          `/cases/${caseId}/analysis/latest`,
+          { method: "GET" }
+        );
+
+        if (response.status === 404) {
+          return;
+        }
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(
+            data.detail || "Failed to restore previous case analysis."
+          );
+        }
+
+        if (!cancelled) {
+          setAnalysisResult(data.result);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setAnalysisError(
+            err instanceof Error
+              ? err.message
+              : "Failed to restore previous case analysis."
+          );
+        }
+      }
+    };
+
+    void restoreLatestAnalysis();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [caseId]);
+  useEffect(() => {
+    let cancelled = false;
+
+    setStrengthAssessment(null);
+    setStrengthAssessmentError("");
+
+    if (!analysisResult || !localStorage.getItem("access_token")) {
+      setStrengthAssessmentLoading(false);
+      return;
+    }
+
+    const loadStrengthAssessment = async () => {
+      setStrengthAssessmentLoading(true);
+
+      try {
+        const response = await apiFetch(
+          `/cases/${caseId}/strength-assessment`,
+          { method: "GET" }
+        );
+
+        if (response.status === 404) {
+          return;
+        }
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(
+            data.detail || "Failed to load case strength assessment."
+          );
+        }
+
+        if (!cancelled) {
+          setStrengthAssessment(data as CaseStrengthAssessment);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setStrengthAssessmentError(
+            err instanceof Error
+              ? err.message
+              : "Failed to load case strength assessment."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setStrengthAssessmentLoading(false);
+        }
+      }
+    };
+
+    void loadStrengthAssessment();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [caseId, analysisResult]);
+  useEffect(() => {
+    let cancelled = false;
+
+    setLawyerPreparation(null);
+    setLawyerPreparationError("");
+
+    if (!analysisResult || !localStorage.getItem("access_token")) {
+      setLawyerPreparationLoading(false);
+      return;
+    }
+
+    const loadLawyerPreparation = async () => {
+      setLawyerPreparationLoading(true);
+      try {
+        const response = await apiFetch(
+          `/cases/${caseId}/lawyer-preparation`,
+          { method: "GET" }
+        );
+
+        if (response.status === 404) return;
+
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || "Failed to load lawyer preparation brief.");
+        }
+
+        if (!cancelled) setLawyerPreparation(data as LawyerPreparation);
+      } catch (err) {
+        if (!cancelled) {
+          setLawyerPreparationError(
+            err instanceof Error ? err.message : "Failed to load lawyer preparation brief."
+          );
+        }
+      } finally {
+        if (!cancelled) setLawyerPreparationLoading(false);
+      }
+    };
+
+    void loadLawyerPreparation();
+    return () => { cancelled = true; };
+  }, [caseId, analysisResult]);
+  useEffect(() => {
+    let cancelled = false;
+
+    setTimelineData(null);
+
+    const loadTimeline = async () => {
+      if (!localStorage.getItem("access_token")) {
+        return;
+      }
+
+      try {
+        const response = await apiFetch(
+          `/cases/${caseId}/timeline`,
+          { method: "GET" }
+        );
+
+        if (!response.ok) {
+          if (!cancelled) {
+            setTimelineData(null);
+          }
+          return;
+        }
+
+        const data: TimelineResponse = await response.json();
+
+        if (!cancelled) {
+          setTimelineData(data);
+        }
+      } catch {
+        if (!cancelled) {
+          setTimelineData(null);
+        }
+      }
+    };
+
+    void loadTimeline();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [caseId]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    setContradictions([]);
+    setContradictionsError("");
+    setContradictionsMessage("");
+
+    const loadContradictions = async () => {
+      if (!localStorage.getItem("access_token")) {
+        return;
+      }
+
+      setContradictionsLoading(true);
+
+      try {
+        const response = await apiFetch(
+          `/cases/${caseId}/contradictions`,
+          { method: "GET" }
+        );
+
+        if (!response.ok) {
+          if (response.status !== 404 && !cancelled) {
+            setContradictionsError(
+              "Could not load saved contradictions."
+            );
+          }
+          return;
+        }
+
+        const data: ContradictionsResponse = await response.json();
+
+        if (!cancelled) {
+          setContradictions(data.contradictions || []);
+        }
+      } catch {
+        if (!cancelled) {
+          setContradictionsError(
+            "Could not load saved contradictions."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setContradictionsLoading(false);
+        }
+      }
+    };
+
+    void loadContradictions();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [caseId]);
+
+  useEffect(() => {
+    let cancelled = false;
+
     const restoreLatestResearch = async () => {
       if (!localStorage.getItem("access_token")) {
         return;
@@ -708,7 +1223,7 @@ export default function CaseDetailPage() {
 
           {sourceDocument ? (
             <span className="rounded-full bg-white px-2.5 py-1 text-blue-800">
-              ðŸ“„ {sourceDocument}
+              Ã°Å¸â€œâ€ž {sourceDocument}
             </span>
           ) : (
             <span className="rounded-full bg-gray-100 px-2.5 py-1 text-gray-600">
@@ -738,7 +1253,7 @@ export default function CaseDetailPage() {
             </p>
 
             <p className="mt-1 text-sm italic leading-6 text-blue-800">
-              â€œ{sourceSnippet}â€
+              Ã¢â‚¬Å“{sourceSnippet}Ã¢â‚¬Â
             </p>
           </div>
         )}
@@ -757,7 +1272,7 @@ export default function CaseDetailPage() {
             }}
             className="mb-4 text-sm font-medium text-blue-600 hover:text-blue-800"
           >
-            â† Back to Dashboard
+            Ã¢â€ Â Back to Dashboard
           </button>
 
           <h1 className="text-3xl font-bold text-gray-900">
@@ -968,7 +1483,7 @@ export default function CaseDetailPage() {
                           <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
                             <div>
                               <p className="font-medium text-gray-900">
-                                ðŸ“„ {document.filename}
+                                Ã°Å¸â€œâ€ž {document.filename}
                               </p>
 
                               <div className="mt-2 space-y-1 text-sm text-gray-500">
@@ -1051,7 +1566,7 @@ export default function CaseDetailPage() {
                     </h2>
 
                     <p className="text-sm text-gray-500">
-                      Phase 1 â€” Case Understanding
+                      Phase 1 Ã¢â‚¬â€ Case Understanding
                     </p>
                   </div>
                 </div>
@@ -1248,20 +1763,20 @@ export default function CaseDetailPage() {
                       </h3>
 
                       <span className="rounded-full bg-gray-100 px-3 py-1 text-xs font-medium text-gray-600">
-                        {analysisResult.events.length} events
+                        {timelineEvents.length} events
                       </span>
                     </div>
 
-                    {analysisResult.events.length === 0 ? (
+                    {timelineEvents.length === 0 ? (
                       <p className="text-sm text-gray-500">
                         No events identified.
                       </p>
                     ) : (
                       <div className="relative space-y-4 border-l-2 border-blue-200 pl-6">
-                        {analysisResult.events.map(
+                        {timelineEvents.map(
                           (event, index) => (
                             <div
-                              key={index}
+                              key={event.id}
                               className="relative rounded-xl border border-gray-200 bg-white p-5 shadow-sm"
                             >
                               <div className="absolute -left-[34px] top-6 h-4 w-4 rounded-full border-4 border-white bg-blue-500" />
@@ -1296,7 +1811,495 @@ export default function CaseDetailPage() {
                     )}
                   </div>
 
-                  <div>
+                  <div className="rounded-xl border border-amber-200 bg-white p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-lg font-semibold text-gray-900">
+                          Contradiction Detection
+                        </h3>
+                        <p className="mt-1 text-sm text-gray-600">
+                          Compare extracted facts and events to identify possible
+                          date or numerical discrepancies.
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={detectContradictions}
+                        disabled={detectingContradictions || contradictionsLoading}
+                        className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {detectingContradictions
+                          ? "Detecting..."
+                          : "Detect Contradictions"}
+                      </button>
+                    </div>
+
+                    <div className="mt-4 flex flex-wrap items-center gap-2 text-sm">
+                      <span className="rounded-full bg-amber-100 px-3 py-1 font-medium text-amber-800">
+                        {contradictions.length} possible discrepancy(ies)
+                      </span>
+                      <span className="rounded-full bg-gray-100 px-3 py-1 text-gray-600">
+                        Requires lawyer review
+                      </span>
+                    </div>
+
+                    {contradictionsLoading && (
+                      <p className="mt-4 text-sm text-gray-500">
+                        Loading saved contradictions...
+                      </p>
+                    )}
+
+                    {contradictionsError && (
+                      <p className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">
+                        {contradictionsError}
+                      </p>
+                    )}
+
+                    {contradictionsMessage && (
+                      <p className="mt-4 rounded-lg bg-green-50 p-3 text-sm text-green-700">
+                        {contradictionsMessage}
+                      </p>
+                    )}
+
+                    {!contradictionsLoading && contradictions.length === 0 && (
+                      <p className="mt-4 text-sm text-gray-500">
+                        No saved discrepancies yet. Run detection to compare
+                        extracted evidence from this case.
+                      </p>
+                    )}
+
+                    <div className="mt-4 space-y-4">
+                      {contradictions.map((item) => (
+                        <div
+                          key={item.id}
+                          className="rounded-lg border border-gray-200 p-4"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <h4 className="font-semibold capitalize text-gray-900">
+                              {item.conflict_type.replaceAll("_", " ")}
+                            </h4>
+                            <div className="flex flex-wrap gap-2 text-xs">
+                              <span className="rounded-full bg-amber-100 px-3 py-1 font-medium text-amber-800">
+                                {item.review_status.replaceAll("_", " ")}
+                              </span>
+                              <span className="rounded-full bg-gray-100 px-3 py-1 text-gray-700">
+                                Severity: {item.severity}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="mt-4 grid gap-3 md:grid-cols-2">
+                            {[
+                              { label: "Evidence A", source: item.source_a },
+                              { label: "Evidence B", source: item.source_b },
+                            ].map(({ label, source }) => (
+                              <div
+                                key={label}
+                                className="rounded-lg bg-gray-50 p-3"
+                              >
+                                <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                                  {label} ? {source.type}
+                                </p>
+                                <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-gray-800">
+                                  {source.text}
+                                </p>
+                                <p className="mt-2 text-xs text-gray-600">
+                                  <strong>Document:</strong>{" "}
+                                  {source.document_name || "Not available"}
+                                </p>
+                                <p className="mt-1 text-xs text-gray-600">
+                                  <strong>Page:</strong>{" "}
+                                  {source.page_number ?? "Not available"}
+                                </p>
+                                {source.snippet && (
+                                  <p className="mt-2 whitespace-pre-wrap border-l-2 border-gray-300 pl-3 text-xs leading-5 text-gray-600">
+                                    {source.snippet}
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+
+                          <div className="mt-3 rounded-lg border border-amber-100 bg-amber-50 p-3">
+                            <p className="text-sm font-medium text-amber-900">
+                              Why this was flagged
+                            </p>
+                            <p className="mt-1 text-sm leading-6 text-amber-900">
+                              {item.explanation}
+                            </p>
+                          </div>
+
+                          <p className="mt-2 text-xs text-gray-500">
+                            Confidence:{" "}
+                            {item.confidence == null
+                              ? "Not available"
+                              : `${(item.confidence * 100).toFixed(1)}%`}
+                            {" ? "}This is a possible discrepancy, not a
+                            confirmed contradiction. Verify both original
+                            sources before relying on it.
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <section className="rounded-xl border border-indigo-200 bg-white p-6 shadow-sm">
+                    <div className="mb-5">
+                      <h3 className="text-lg font-semibold text-gray-900">
+                        Case Strength &amp; Risk Assessment
+                      </h3>
+                      <p className="mt-1 text-sm text-gray-600">
+                        Preliminary evidence and legal research assessment based on saved case records.
+                      </p>
+                    </div>
+
+                    {strengthAssessmentLoading && (
+                      <p className="text-sm text-gray-500">
+                        Loading case strength assessment...
+                      </p>
+                    )}
+
+                    {strengthAssessmentError && (
+                      <p className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
+                        {strengthAssessmentError}
+                      </p>
+                    )}
+
+                    {!strengthAssessmentLoading && !strengthAssessmentError && !strengthAssessment && (
+                      <p className="text-sm text-gray-500">
+                        No assessment is currently available for this analysis.
+                      </p>
+                    )}
+
+                    {strengthAssessment && (
+                      <div className="space-y-6">
+                        <div className="rounded-lg border border-indigo-100 bg-indigo-50 p-4">
+                          <p className="text-xs font-semibold uppercase tracking-wide text-indigo-700">
+                            Preliminary assessment
+                          </p>
+                          <h4 className="mt-1 text-xl font-bold text-indigo-950">
+                            {strengthAssessment.overall_rating}
+                          </h4>
+                          <p className="mt-2 text-sm leading-6 text-indigo-900">
+                            {strengthAssessment.overall_reason}
+                          </p>
+                          <p className="mt-2 text-xs text-indigo-700">
+                            Analysis run #{strengthAssessment.analysis_run_id}
+                          </p>
+                        </div>
+
+                        <div>
+                          <h4 className="mb-3 font-semibold text-gray-900">
+                            Assessment indicators
+                          </h4>
+                          <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+                            {([
+                              ["Facts", strengthAssessment.counts.facts],
+                              ["Traceable facts", strengthAssessment.counts.traceable_facts],
+                              ["Facts needing source review", strengthAssessment.counts.facts_needing_source_review],
+                              ["Claims / defences", strengthAssessment.counts.claims_and_defences],
+                              ["Legal issues", strengthAssessment.counts.legal_issues],
+                              ["Case-wide authorities", strengthAssessment.counts.case_wide_authorities],
+                              ["Verified authorities", strengthAssessment.counts.verified_authorities],
+                              ["Authorities needing verification", strengthAssessment.counts.authorities_needing_verification],
+                              ["Reviewed supporting precedents", strengthAssessment.counts.supporting_precedents],
+                              ["Reviewed adverse precedents", strengthAssessment.counts.adverse_precedents],
+                              ["Pending precedents", strengthAssessment.counts.pending_precedents],
+                              ["Possible discrepancies to review", strengthAssessment.counts.possible_discrepancies_needing_review],
+                            ] as [string, number][]).map(([label, value]) => (
+                              <div key={label} className="rounded-lg border border-gray-200 p-3">
+                                <p className="text-2xl font-semibold tabular-nums text-gray-900">
+                                  {value}
+                                </p>
+                                <p className="mt-1 text-xs leading-5 text-gray-600">
+                                  {label}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        {[
+                          { title: "Strength indicators", items: strengthAssessment.strengths },
+                          { title: "Weakness indicators", items: strengthAssessment.weaknesses },
+                          { title: "Evidence gaps", items: strengthAssessment.evidence_gaps },
+                          { title: "Identified risks", items: strengthAssessment.risks },
+                        ].map((group) => (
+                          <div key={group.title}>
+                            <h4 className="mb-2 font-semibold text-gray-900">
+                              {group.title}
+                            </h4>
+                            {group.items.length === 0 ? (
+                              <p className="text-sm text-gray-500">None identified in this assessment.</p>
+                            ) : (
+                              <div className="space-y-2">
+                                {group.items.map((item, index) => (
+                                  <div key={`${item.type}-${index}`} className="rounded-lg border border-gray-200 p-3">
+                                    <p className="text-sm font-medium capitalize text-gray-900">
+                                      {item.type.replaceAll("_", " ")}
+                                      {item.count !== undefined ? ` (${item.count})` : ""}
+                                    </p>
+                                    <p className="mt-1 text-sm leading-6 text-gray-600">
+                                      {item.detail}
+                                    </p>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+
+                        <div>
+                          <h4 className="mb-2 font-semibold text-gray-900">
+                            Legal issues in latest analysis
+                          </h4>
+                          {strengthAssessment.legal_issues.length === 0 ? (
+                            <p className="text-sm text-gray-500">No legal issues recorded.</p>
+                          ) : (
+                            <ul className="space-y-2">
+                              {strengthAssessment.legal_issues.map((issue) => (
+                                <li key={issue.id} className="rounded-lg border border-gray-200 p-3">
+                                  <p className="text-sm font-medium text-gray-900">{issue.title}</p>
+                                  {issue.question && (
+                                    <p className="mt-1 text-sm text-gray-600">{issue.question}</p>
+                                  )}
+                                  <p className="mt-1 text-xs text-gray-500">
+                                    Priority: {issue.priority || "Not specified"} Â· Status: {issue.status || "Not specified"}
+                                  </p>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+
+                        <div>
+                          <h4 className="mb-3 font-semibold text-gray-900">
+                            Lawyer-reviewed precedent summary
+                          </h4>
+                          {([
+                            ["Supporting", strengthAssessment.precedent_review.supporting],
+                            ["Adverse", strengthAssessment.precedent_review.adverse],
+                            ["Distinguishable", strengthAssessment.precedent_review.distinguishable],
+                            ["Pending lawyer review", strengthAssessment.precedent_review.pending],
+                            ["Rejected (excluded)", strengthAssessment.precedent_review.rejected_excluded],
+                          ] as [string, AssessmentPrecedent[]][]).map(([label, items]) => (
+                            <div key={label} className="mb-3 rounded-lg border border-gray-200 p-3">
+                              <p className="text-sm font-semibold text-gray-800">
+                                {label} ({items.length})
+                              </p>
+                              {items.length > 0 && (
+                                <ul className="mt-2 space-y-2">
+                                  {items.map((item) => (
+                                    <li key={item.precedent_id} className="text-sm text-gray-700">
+                                      <p className="font-medium">
+                                        {item.judgment_title || "Untitled judgment"}
+                                      </p>
+                                      <p className="text-xs text-gray-500">
+                                        {item.citation || "Citation unavailable"} Â· {item.court || "Court unspecified"}
+                                      </p>
+                                      {item.reasoning && (
+                                        <p className="mt-1 text-sm text-gray-600">{item.reasoning}</p>
+                                      )}
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+
+                        <div>
+                          <h4 className="mb-2 font-semibold text-gray-900">
+                            Possible discrepancies requiring review
+                          </h4>
+                          {strengthAssessment.contradiction_review.needs_review.length === 0 ? (
+                            <p className="text-sm text-gray-500">No unresolved possible discrepancies in this assessment.</p>
+                          ) : (
+                            <ul className="space-y-2">
+                              {strengthAssessment.contradiction_review.needs_review.map((item) => (
+                                <li key={item.id} className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+                                  <p className="text-sm font-semibold capitalize text-amber-900">
+                                    {item.conflict_type.replaceAll("_", " ")} Â· {item.severity}
+                                  </p>
+                                  <p className="mt-1 text-sm text-amber-900">{item.explanation}</p>
+                                  <p className="mt-1 text-xs text-amber-800">
+                                    Status: {item.review_status} â€” not a confirmed contradiction.
+                                  </p>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+
+                        <div className="rounded-lg bg-gray-50 p-4">
+                          <h4 className="font-semibold text-gray-900">Assessment scope and limitations</h4>
+                          <ul className="mt-2 list-disc space-y-1 pl-5 text-xs leading-5 text-gray-600">
+                            {strengthAssessment.scope_notes.map((note, index) => (
+                              <li key={index}>{note}</li>
+                            ))}
+                          </ul>
+                        </div>
+
+                        <p className="text-xs leading-5 text-gray-500">
+                          Decision-support only. This is not a final legal opinion or a prediction of case outcome. A qualified lawyer must review the underlying evidence, authorities and judgments.
+                        </p>
+                      </div>
+                    )}
+                  </section>
+                  <section className="rounded-xl border border-sky-200 bg-white p-6 shadow-sm">
+                    <div className="mb-5">
+                      <h3 className="text-lg font-semibold text-gray-900">Lawyer Preparation Assistant</h3>
+                      <p className="mt-1 text-sm text-gray-600">Hearing preparation brief based on saved case analysis and research records.</p>
+                    </div>
+                    {lawyerPreparationLoading && <p className="text-sm text-gray-500">Loading lawyer preparation brief...</p>}
+                    {lawyerPreparationError && <p className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{lawyerPreparationError}</p>}
+                    {!lawyerPreparationLoading && !lawyerPreparationError && !lawyerPreparation && (
+                      <p className="text-sm text-gray-500">No preparation brief is currently available for this analysis.</p>
+                    )}
+                    {lawyerPreparation && (
+                      <div className="space-y-5">
+                        <div className="rounded-lg border border-sky-100 bg-sky-50 p-4">
+                          <p className="text-xs font-semibold uppercase tracking-wide text-sky-700">Hearing preparation brief</p>
+                          <p className="mt-1 text-xs text-sky-800">Analysis run #{lawyerPreparation.analysis_run_id}</p>
+                          <pre className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-gray-800">{JSON.stringify(lawyerPreparation.summary, null, 2)}</pre>
+                        </div>
+                        <div>
+                          <h4 className="mb-3 font-semibold text-gray-900">Preparation indicators</h4>
+                          <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+                            {Object.entries(lawyerPreparation.counts).map(([label, value]) => (
+                              <div key={label} className="rounded-lg border border-gray-200 p-3">
+                                <p className="text-2xl font-semibold tabular-nums text-gray-900">{value}</p>
+                                <p className="mt-1 text-xs text-gray-600">{label.replaceAll("_", " ")}</p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                        {([
+                          ["Legal issues", lawyerPreparation.legal_issues],
+                          ["Facts for hearing", lawyerPreparation.facts_for_hearing],
+                          ["Claims and defences", lawyerPreparation.claims_and_defences],
+                          ["Case chronology", lawyerPreparation.chronology],
+                          ["Questions for counsel", lawyerPreparation.questions_for_counsel],
+                          ["Oral submission preparation prompts", lawyerPreparation.oral_submission_preparation],
+                          ["Precedent review", lawyerPreparation.precedent_review],
+                          ["Evidence and verification checklist", lawyerPreparation.evidence_and_verification_checklist],
+                          ["Possible discrepancies", lawyerPreparation.possible_discrepancies],
+                          ["Hearing checklist", lawyerPreparation.hearing_checklist],
+                          ["Scope and limitations", lawyerPreparation.scope_notes],
+                        ] as [string, unknown][]).map(([title, value]) => (
+                          <div key={title}>
+                            <h4 className="mb-2 font-semibold text-gray-900">{title}</h4>
+                            <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs leading-5 text-gray-700">{JSON.stringify(value, null, 2)}</pre>
+                          </div>
+                        ))}
+                        <p className="text-xs leading-5 text-gray-500">Decision-support only. These preparation prompts are not verified legal arguments or a final legal opinion. Counsel must verify facts, source documents, statutes and judgments before use.</p>
+                      </div>
+                    )}
+                  </section>
+                  <section className="rounded-xl border border-indigo-200 bg-white p-6 shadow-sm">
+                    <div className="mb-5">
+                      <h3 className="text-lg font-semibold text-gray-900">Legal Drafting Assistant</h3>
+                      <p className="mt-1 text-sm text-gray-600">
+                        Generate an editable working draft from saved case records. No draft is saved automatically.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-col gap-3 sm:flex-row">
+                      <select
+                        value={draftType}
+                        onChange={(event) => setDraftType(event.target.value)}
+                        className="min-h-11 flex-1 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
+                      >
+                        <option value="constitutional_petition">Constitutional Petition</option>
+                        <option value="written_reply">Written Reply</option>
+                        <option value="legal_application">Legal Application</option>
+                        <option value="legal_notice">Legal Notice</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={generateLegalDraft}
+                        disabled={legalDraftLoading}
+                        className="rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {legalDraftLoading ? "Generating..." : "Generate Draft"}
+                      </button>
+                    </div>
+
+                    {legalDraftError && (
+                      <p className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{legalDraftError}</p>
+                    )}
+
+                    {legalDraft && (
+                      <div className="mt-5 space-y-4">
+                        <div className="rounded-lg bg-indigo-50 p-4">
+                          <p className="font-semibold text-indigo-900">{legalDraft.draft_title}</p>
+                          <p className="mt-1 text-xs text-indigo-800">
+                            Analysis run #{legalDraft.analysis_run_id} ? Editable working draft ? Not persisted
+                          </p>
+                          <p className="mt-2 text-xs text-indigo-800">
+                            {Object.entries(legalDraft.counts || {}).map(([key, value]) => `${key.replaceAll("_", " ")}: ${value}`).join(" ? ")}
+                          </p>
+                        </div>
+
+                        <label className="block text-sm font-semibold text-gray-800" htmlFor="legal-draft-editor">
+                          Draft text (editable)
+                        </label>
+                        <textarea
+                          id="legal-draft-editor"
+                          value={legalDraft.draft_text || ""}
+                          onChange={(event) =>
+                            setLegalDraft({ ...legalDraft, draft_text: event.target.value })
+                          }
+                          rows={24}
+                          className="w-full rounded-lg border border-gray-300 bg-white p-4 font-mono text-sm leading-6 text-gray-900"
+                        />
+
+                        {Array.isArray(legalDraft.warnings) && legalDraft.warnings.length > 0 && (
+                          <div className="rounded-lg border border-amber-200 bg-amber-50 p-4">
+                            <p className="font-semibold text-amber-900">Verification warnings</p>
+                            <ul className="mt-2 list-disc space-y-1 pl-5 text-xs leading-5 text-amber-800">
+                              {legalDraft.warnings.map((warning: string, index: number) => (
+                                <li key={index}>{warning}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        <p className="text-xs leading-5 text-gray-500">
+                          This is a preliminary template, not legal advice or a filing-ready pleading. Verify every fact, statute, amendment and authority, and have qualified counsel review it before use.
+                        </p>
+                      </div>
+                    )}
+                  </section>
+                  <section className="mb-6 rounded-xl border border-emerald-200 bg-white p-6 shadow-sm">
+  <h3 className="text-lg font-semibold text-gray-900">Final Case Preparation Report</h3>
+  <p className="mt-1 text-sm text-gray-600">
+    Consolidated case assessment, lawyer preparation, chronology, discrepancies and working draft.
+  </p>
+  <div className="mt-4 flex flex-wrap gap-3">
+    <button type="button" onClick={generateFinalCaseReport} disabled={finalReportLoading}
+      className="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60">
+      {finalReportLoading ? "Generating..." : "Generate Final Report"}
+    </button>
+    <button type="button" onClick={downloadFinalCaseReportPdf} disabled={finalPdfLoading}
+      className="rounded-lg border border-emerald-600 px-5 py-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-60">
+      {finalPdfLoading ? "Preparing PDF..." : "Download PDF"}
+    </button>
+  </div>
+  {finalReportError && <p className="mt-3 text-sm text-red-700">{finalReportError}</p>}
+  {finalCaseReport && (
+    <div className="mt-4 rounded-lg border border-gray-200 bg-gray-50 p-4">
+      <p className="font-semibold text-gray-900">{finalCaseReport.case_name || "Final case report"}</p>
+      <p className="mt-1 text-xs text-gray-600">
+        Analysis run #{finalCaseReport.analysis_run_id} · {finalCaseReport.timeline?.length || 0} timeline events · {finalCaseReport.possible_discrepancies?.length || 0} possible discrepancies
+      </p>
+      <p className="mt-2 text-sm text-gray-700">Report generated. Use Download PDF to save the complete report.</p>
+      <p className="mt-2 text-xs text-amber-800">Preliminary AI-assisted preparation only. Verify facts, laws and authorities; qualified counsel must review before court use.</p>
+    </div>
+  )}
+</section>
+<div>
                     <div className="mb-4 flex items-center justify-between">
                       <h3 className="text-lg font-semibold text-gray-900">
                         Claims / Defences
@@ -1726,7 +2729,7 @@ export default function CaseDetailPage() {
                               <p className="mt-2 text-sm text-gray-600">{issue.description}</p>
                             )}
                             <p className="mt-2 text-xs text-gray-500">
-                              {issue.category || "Uncategorized"} · {issue.priority || "Priority not specified"}
+                              {issue.category || "Uncategorized"} Â· {issue.priority || "Priority not specified"}
                             </p>
                           </div>
                         ))}
@@ -1747,7 +2750,7 @@ export default function CaseDetailPage() {
                             <p className="font-semibold text-gray-900">{authority.law_name}</p>
                             <p className="mt-1 text-sm text-blue-800">
                               {authority.provision_type || "Provision"} {authority.provision_number || ""}
-                              {authority.provision_title ? ` — ${authority.provision_title}` : ""}
+                              {authority.provision_title ? ` â€” ${authority.provision_title}` : ""}
                             </p>
                             {authority.provision_text && (
                               <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-gray-700">
@@ -1859,5 +2862,7 @@ export default function CaseDetailPage() {
     </main>
   );
 }
+
+
 
 
