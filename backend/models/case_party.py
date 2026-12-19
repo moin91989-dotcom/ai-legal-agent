@@ -18,6 +18,7 @@ class CaseParty(Base):
         index=True
     )
     source_snippet = Column(Text, nullable=True)
+    page_number = Column(Integer, nullable=True)
     extraction_confidence = Column(Float, nullable=True)
     ai_analysis_run_id = Column(
         Integer,

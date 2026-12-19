@@ -15,6 +15,7 @@ from models.case_party import CaseParty
 from models.case_fact import CaseFact
 from models.case_event import CaseEvent
 from models.case_claim import CaseClaim
+from models.case_contradiction import CaseContradiction
 from models.ai_analysis_run import AIAnalysisRun
 from models.case_summary import CaseSummary
 from models.legal_issue import LegalIssue

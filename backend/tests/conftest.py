@@ -1,4 +1,4 @@
-﻿"""
+"""
 Pytest configuration for backend tests.
 
 This file creates and manages a completely separate PostgreSQL test
@@ -80,6 +80,7 @@ from models.case_party import CaseParty  # noqa: F401
 from models.case_fact import CaseFact  # noqa: F401
 from models.case_event import CaseEvent  # noqa: F401
 from models.case_claim import CaseClaim  # noqa: F401
+from models.case_contradiction import CaseContradiction  # noqa: F401
 from models.ai_analysis_run import AIAnalysisRun  # noqa: F401
 from models.ai_analysis_chunk import AIAnalysisChunk  # noqa: F401
 from models.case_summary import CaseSummary  # noqa: F401

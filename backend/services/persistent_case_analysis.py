@@ -1,4 +1,5 @@
-﻿import hashlib
+﻿import copy
+import hashlib
 import json
 import logging
 from typing import Any
@@ -41,6 +42,21 @@ def _validate_chunk_result(result: dict[str, Any]) -> dict[str, Any]:
         return case_analysis._validate_result(result)
 
 
+def _canonicalize_chunk_sources(
+    result: dict[str, Any],
+    document_filename: str,
+) -> dict[str, Any]:
+    """Assign the actual uploaded filename to entities extracted from this document."""
+    normalized = copy.deepcopy(result)
+
+    for key in ("parties", "facts", "events", "claims"):
+        for item in normalized.get(key, []):
+            if isinstance(item, dict):
+                item["source_document"] = document_filename
+
+    return normalized
+
+
 def _merge_chunk_results(
     chunk_results: list[dict[str, Any]],
 ) -> dict[str, Any]:
@@ -61,12 +77,42 @@ def _merge_chunk_results(
 
         for result in chunk_results:
             for item in result.get(key, []):
-                fingerprint = json.dumps(
-                    item,
-                    sort_keys=True,
-                    ensure_ascii=False,
-                    default=str,
-                )
+                if key == "events":
+                    description = item.get("event_description")
+                    event_date = item.get("event_date")
+                    source_document = item.get("source_document")
+                    page_number = item.get("page_number")
+
+                    if (
+                        isinstance(description, str)
+                        and description.strip()
+                        and event_date
+                        and source_document
+                        and page_number is not None
+                    ):
+                        normalized_description = " ".join(
+                            description.casefold().split()
+                        )
+                        fingerprint = (
+                            str(event_date),
+                            source_document.strip().casefold(),
+                            page_number,
+                            normalized_description,
+                        )
+                    else:
+                        fingerprint = json.dumps(
+                            item,
+                            sort_keys=True,
+                            ensure_ascii=False,
+                            default=str,
+                        )
+                else:
+                    fingerprint = json.dumps(
+                        item,
+                        sort_keys=True,
+                        ensure_ascii=False,
+                        default=str,
+                    )
 
                 if fingerprint not in seen:
                     seen.add(fingerprint)
@@ -137,6 +183,10 @@ def analyze_documents_with_cache(
                     result = _validate_chunk_result(
                         json.loads(cached.result_json)
                     )
+                    result = _canonicalize_chunk_sources(
+                        result,
+                        document.filename,
+                    )
                     cached.analysis_run_id = analysis_run_id
                     db.commit()
                     all_results.append(result)
@@ -181,6 +231,10 @@ def analyze_documents_with_cache(
                 response_text = case_analysis._call_groq(prompt)
                 raw_result = case_analysis._extract_json(response_text)
                 result = _validate_chunk_result(raw_result)
+                result = _canonicalize_chunk_sources(
+                    result,
+                    document.filename,
+                )
 
                 cached.result_json = json.dumps(
                     result,
